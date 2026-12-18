@@ -7,16 +7,16 @@
 
 ## 一、当前总览
 
-- **当前所处阶段**：`Phase 1 (MVP) + 审计阻断项 1–6 修复完成` — **待监督/审计窗口复审**
+- **当前所处阶段**：`Phase 1 (MVP) v1.0.1 内部打磨完成` — **待监督/审计窗口复审 / 真机体验**
 - **下一阶段目标**：`Phase 2` — 实用语法模块（`EL.Grammar`）+ 词/语法双目标造句 + 网页语音输入 + 阅读理解题（**待审计复审通过及用户拍板启动**）
 - **版本与回滚基线**：
-  - 已在根目录初始化 Git 仓库（分支 `main`），基线包含初始提交 `f4e9ed9`、边界加固提交 `8630216` 及本交接留档提交。
-  - 可回滚基线标签：`baseline-phase1-audit-fix1`（指向最新已验证 `HEAD`）。
+  - 已在根目录初始化 Git 仓库（分支 `main`），基线包含 `f4e9ed9`（初版与阻断修复）、`8630216`（边界加固）、`2db2ccc`（阻断交接）、`4b48006`（v1.0.1 内部打磨）及本交接留档提交。
+  - 最新可回滚基线标签：`baseline-phase1-polish`（上一里程碑标签：`baseline-phase1-audit-fix1`）。
   - 随时可执行以下命令回滚或比对差异：
     ```powershell
-    git log --oneline -n 5
-    git diff f4e9ed9..HEAD --stat
-    git checkout baseline-phase1-audit-fix1
+    git log --oneline -n 6
+    git diff 2db2ccc..HEAD --stat
+    git checkout baseline-phase1-polish
     ```
 
 ---
@@ -159,4 +159,44 @@
   - 词库搜索前点击 `🔊 US` 与 `💬 造句练它`、搜索 `"cla"` 后点击 `🔊 US`：未缓存首次点击均仅触发 1 次词典音频请求且正常跳转；
   - 在词库删除 `grab` 后于「今日短文」点击高亮 `grab`：打开无内联 `onclick` 属性的未收录词弹窗，点击 `🔊 UK` 触发 1 次音频请求，点击 `关闭` 正常关闭；
   - 设置页空 API Key 点击 `🧪 测试连通性`：提示 `❌ 测试失败：尚未配置 API Key，请先在「记忆与设置」中填写。`，未伪装连接成功。
+
+---
+
+## 六、阶段交接记录：Phase 1 v1.0.1 内部打磨（2026-12-19 · 模型：Gemini 4 Neon）
+
+### [规则 3 · 范围锁定]
+- **本次允许修改的文件白名单**：
+  - `js/store.js`、`js/llm.js`、`js/modules/vocab.js`、`js/modules/sentence.js`、`js/app.js`、`css/style.css`、`HANDOFF.md`
+- **实际修改文件（均在白名单内）**：
+  - 代码与样式提交 `4b48006`：`css/style.css`、`js/app.js`、`js/llm.js`、`js/modules/sentence.js`、`js/modules/vocab.js`、`js/store.js`
+  - 留档提交：`HANDOFF.md`
+- **未触碰文件**：`DESIGN_AND_TECH_SPEC.md`、`AGENTS.md`、`index.html`、`manifest.json`、`js/adaptive.js`、`js/speech.js`；零新增功能、零契约变更、工作区无任何临时脚本。
+
+### [规则 5 · 交接状态与基线]
+- **可回滚基线**：分支 `main`，打磨提交 `4b48006` + 本交接留档提交，标签 `baseline-phase1-polish`。
+- **已完成项（12 项内部打磨，含清零审计附注 1–4）**：
+  1. `js/modules/sentence.js`：修复目标词全部清空后被自动重填的问题，真正支持“自由发挥模式”；增加 `Ctrl/Cmd + Enter` 提交快捷键与音频 `.is-playing` 播放高亮。
+  2. `js/modules/vocab.js`：
+     - 升级 `highlightArticleContent` 支持去 `e` 加 `ing/ed`、辅音+`y` 变 `ies/ied`、重读闭音节双写辅音等规则词形变形并按词长降序匹配；
+     - 取消复习/听写空队列静默偷换，无到期词/无易错词时诚实提示并提供一键切换全部单词；
+     - 删词/清空后 `syncQueuesWithStore()` 自动清理失效内存队列并移除 `renderReview()` 递归调用；
+     - 听写提交后焦点自动落到「下一词」按钮，支持 `R` 重播与 `Enter` 自动切词并播音；
+     - 打通学新词下拉框与 `settings.dailyNewGoal` 的持久化双向绑定；
+     - 音频播放按钮接入 `.is-playing` 状态；删除单词与缓存短文前增加确认提示。
+  3. `js/app.js`：`#btn-toggle-key` 切换明文前先保存未提交输入；新增 `Esc` 关闭弹窗；导入文件后清空 `<input type="file">` 以便复选同一文件；渲染计数统一经过 `EL.escapeHtml`。
+  4. `js/store.js`（清零审计附注 1 & 4）：`persistState()` 在 IndexedDB 与 `localStorage` 同时失败时显式 `console.warn` + 页面提示；`normalizeState()` 对 `speechRate`、`dailyNewGoal`、`vocabScore`、`outputScore`、`streakDays` 与 `weakTags[k].count` 做有界数值规范化。
+  5. `js/llm.js` & 本地正则（清零审计附注 3）：收紧免 Key 本地端点正则为 `/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i`；`generateWords` 过滤并校验 `word`/`meaning` 非空；`generateArticle` 校验 `content` 非空白；`testConnection` 跳过二次 JSON 修复调用以省 Token。
+  6. `css/style.css`：补齐长单词/URL 防撑破折行（`overflow-wrap: anywhere`）及键盘 `:focus-visible` 焦点轮廓。
+- **未完成项**：Phase 2（实用语法模块等）与 Phase 3（GitHub Gist 云同步等）尚未开启。
+- **已知风险 / 阻断项**：无代码阻断项；远端真实 OpenAI 兼容 API（含第三方代理 CORS）仍需用户填入真实 Key 后在线实测。
+
+### [规则 7 · 验收留证]
+- **静态语法校验**：`node --check` 覆盖 `js/` 全部 7 个文件 → `SYNTAX_OK`（退出码 `0`）。
+- **回归与契约一致性校验（Node VM）**：
+  - `verify_blockers.js` → `ALL_BLOCKER_REGRESSION_ASSERTIONS_PASSED`（含变形词高亮匹配与 XSS、严格 `localhost` 正则、恶意备份数值清洗、`persistState` 双写失败 `console.warn`、`generateWords`/`generateArticle` 缺字段拦截）；
+  - `verify_unit.js` → `ALL_UNIT_ASSERTIONS_PASSED`；
+  - `verify_contracts.js` → `CONTRACT_AND_SPEC_CROSSCHECK_PASSED`（证明与 `DESIGN_AND_TECH_SPEC.md` 契约 1:1 零漂移）。
+- **双视口浏览器实测（`1280×800` 桌面端 + `390×844` 手机端，`http://127.0.0.1:8765/index.html`）**：
+  - 全程 **0 console error / 0 page error**；
+  - 实测通过：造句页清空所有目标词保持自由模式、设置页未保存 API Key 切明文不丢失、听写「易错词」空池诚实提示、短文弹窗按 `Escape` 关闭、学新词 `dailyNewGoal` 刷新持久化、手机 `390×844` 全模块横向滚动差值为 `0`。
 
