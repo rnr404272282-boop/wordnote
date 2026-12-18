@@ -319,6 +319,7 @@
         !isText(res.sentenceWithBlank) ||
         !Array.isArray(res.options) ||
         res.options.length < 2 ||
+        res.options.some((o) => !isText(o)) ||
         !isText(res.answer)
       ) {
         throw new Error("AI 出题结果缺少 sentenceWithBlank / options / answer 字段");
@@ -426,7 +427,7 @@
       ].join("\n");
 
       const res = await chatJSON({ systemPrompt, userPrompt, temperature: 0.4, maxTokens: 1100 });
-      if (!res || !res.tiers) {
+      if (!res || !res.tiers || typeof res.tiers !== "object" || Array.isArray(res.tiers)) {
         throw new Error("批改结果结构不完整");
       }
       if (typeof res.score !== "number" || !Number.isFinite(res.score)) {

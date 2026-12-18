@@ -203,14 +203,18 @@
     const meta = lastResultMeta || { scoreDelta: 0, verifiedUsed: [] };
     const corrections = Array.isArray(fb.corrections) ? fb.corrections : [];
     const tiers = fb.tiers || {};
+    const clarityVal =
+      typeof fb.clarity === "number" && Number.isFinite(fb.clarity) ? fb.clarity : fb.score;
+    const naturalnessVal =
+      typeof fb.naturalness === "number" && Number.isFinite(fb.naturalness) ? fb.naturalness : fb.score;
 
     return `
       <div class="card" style="border-color:var(--primary);">
         <div class="row-between" style="margin-bottom:12px;">
           <div class="row">
             <strong style="font-size:18px;">综合评分 ${EL.escapeHtml(fb.score)}</strong>
-            <span class="tag tag-success">清晰度 ${EL.escapeHtml(Number.isFinite(Number(fb.clarity)) ? fb.clarity : fb.score)}</span>
-            <span class="tag">地道度 ${EL.escapeHtml(Number.isFinite(Number(fb.naturalness)) ? fb.naturalness : fb.score)}</span>
+            <span class="tag tag-success">清晰度 ${EL.escapeHtml(clarityVal)}</span>
+            <span class="tag">地道度 ${EL.escapeHtml(naturalnessVal)}</span>
           </div>
           <span class="cefr-badge cefr-badge-alt">
             输出能力 ${meta.scoreDelta >= 0 ? "+" : ""}${meta.scoreDelta} (${meta.cefr ? EL.escapeHtml(meta.cefr.level) : ""})

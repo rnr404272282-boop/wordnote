@@ -20,9 +20,15 @@
     return Math.round(n * 10) / 10;
   }
 
+  function parseFiniteNumber(val) {
+    if (val === null || val === undefined || val === "" || typeof val === "boolean") return NaN;
+    const n = Number(val);
+    return Number.isFinite(n) ? n : NaN;
+  }
+
   // Explicit numeric default: a legitimate 0 must never be treated as "missing".
   function finiteOr(val, fallback) {
-    const n = Number(val);
+    const n = parseFiniteNumber(val);
     return Number.isFinite(n) ? n : fallback;
   }
 
@@ -147,7 +153,7 @@
     async recordSentenceResult(feedback, targetWords) {
       const state = EL.Store.getState();
       const profile = state.profile;
-      const rawScore = feedback ? Number(feedback.score) : NaN;
+      const rawScore = feedback ? parseFiniteNumber(feedback.score) : NaN;
       if (!Number.isFinite(rawScore)) {
         throw new Error("批改结果缺少有效的 score 数值");
       }
