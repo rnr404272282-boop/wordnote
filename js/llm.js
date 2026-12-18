@@ -9,42 +9,42 @@
       name: "OpenAI 官方",
       baseUrl: "https://api.openai.com/v1",
       model: "gpt-4o-mini",
-      note: "标准 OpenAI 接口"
+      note: "官方标准接口"
     },
     {
       id: "deepseek",
       name: "DeepSeek",
       baseUrl: "https://api.deepseek.com/v1",
       model: "deepseek-chat",
-      note: "性价比极高，支持浏览器直连"
+      note: "支持浏览器直连"
     },
     {
       id: "siliconflow",
       name: "硅基流动 SiliconFlow",
       baseUrl: "https://api.siliconflow.cn/v1",
       model: "Qwen/Qwen2.5-7B-Instruct",
-      note: "国内直连速度快，有免费额度模型"
+      note: "国内直连，含免费额度"
     },
     {
       id: "openrouter",
       name: "OpenRouter",
       baseUrl: "https://openrouter.ai/api/v1",
       model: "openai/gpt-4o-mini",
-      note: "聚合多模型（含免费模型）"
+      note: "多模型聚合"
     },
     {
       id: "gemini",
       name: "Gemini (OpenAI 兼容)",
       baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
       model: "gemini-2.5-flash",
-      note: "Google Gemini 兼容端点"
+      note: "Google OpenAI 兼容接口"
     },
     {
       id: "ollama",
       name: "本地 Ollama",
       baseUrl: "http://localhost:11434/v1",
       model: "qwen2.5:7b",
-      note: "本地免费运行（Key 可填 ollama）"
+      note: "本机运行，Key 可填 ollama"
     }
   ];
 
@@ -281,10 +281,10 @@
       const cleanTopic = String(topic || "日常生活高频沟通").trim();
 
       const systemPrompt = [
-        "You are an expert practical English vocabulary coach for Chinese learners.",
+        "You select practical everyday English vocabulary for a Chinese learner.",
         "Return ONLY valid JSON matching this schema:",
-        '{"words":[{"word":"string","ukIpa":"/ipa/","usIpa":"/ipa/","pos":"v./n./adj./adv.","meaning":"简洁准确中文释义","collocations":["collocation 1","collocation 2"],"example":"Natural everyday English sentence.","exampleZh":"自然中文翻译","tip":"简短词根/语境助记(中文)","cefr":"A2|B1|B2|C1"}]}',
-        "Rules: pick practical high-utility words slightly above learner's level (i+1), avoid excluded words, keep tips under 25 Chinese characters."
+        '{"words":[{"word":"string","ukIpa":"/ipa/","usIpa":"/ipa/","pos":"v./n./adj./adv.","meaning":"简洁准确中文释义","collocations":["collocation 1","collocation 2"],"example":"Natural everyday English sentence.","exampleZh":"自然中文口语翻译","tip":"直白的记忆提示(中文)","cefr":"A2|B1|B2|C1"}]}',
+        "Rules: pick useful words slightly above the learner's level (i+1), avoid excluded words, keep tips concrete and under 25 Chinese characters without textbook fluff."
       ].join("\n");
 
       const userPrompt = [
@@ -347,16 +347,16 @@
       const cleanStyle = String(style || "趣味故事").trim();
 
       const systemPrompt = [
-        "You write engaging, natural short English reading passages using ALL target words naturally.",
+        "You write concise, natural short English passages using ALL target words naturally.",
         "Return ONLY valid JSON:",
-        '{"title":"Engaging English Title","content":"130-220 word natural English passage using every target word in natural context (you may inflect verbs/nouns naturally).","translation":"完整流畅的中文翻译"}'
+        '{"title":"Short Natural English Title","content":"130-220 word natural English passage using every target word in context (inflections allowed).","translation":"自然流畅的中文翻译"}'
       ].join("\n");
 
       const userPrompt = [
         learnerCtx,
         `Style: ${cleanStyle}`,
         `Must naturally include these target words: ${wordsStr}`,
-        "Keep grammar natural and suited to the learner's CEFR level."
+        "Avoid generic AI clichés such as 'in today's fast-paced world', 'delve into', 'a testament to', or overly dramatic openings. Write like a real short note, email, or everyday story."
       ].join("\n");
 
       const res = await chatJSON({ systemPrompt, userPrompt, temperature: 0.75, maxTokens: 1400 });
@@ -402,7 +402,7 @@
       const wordsStr = (targetWords || []).join(", ");
 
       const systemPrompt = [
-        "You are a supportive, practical English speaking & writing coach helping a Chinese learner stop speaking Chinglish.",
+        "You are a direct, practical English editor for Chinese learners. Fix Chinglish and awkward phrasing clearly.",
         "Return ONLY valid JSON matching this schema:",
         JSON.stringify({
           score: 82,
@@ -413,23 +413,23 @@
             {
               original: "wrong phrase",
               fixed: "corrected phrase",
-              reason: "简明中文原因说明",
+              reason: "直接说明错因或搭配习惯",
               tag: "preposition_in_on_at",
               tagLabel: "介词搭配"
             }
           ],
           tiers: {
-            minimal: "Minimal fix preserving user's structure.",
-            casual: "Natural everyday spoken English (Native Casual).",
-            polished: "Polished, confident workplace/social phrasing."
+            minimal: "Minimal fix keeping the user's structure.",
+            casual: "Everyday spoken English.",
+            polished: "More formal or workplace phrasing."
           },
-          nativeTip: "一句点破中式思维或地道用法的关键提示(中文)",
-          memoryNote: "给AI私教记忆本的一条极简备忘(<=25字，如无明显长期习惯可留空字符串)"
+          nativeTip: "点出最关键的表达差异(中文，不客套)",
+          memoryNote: "给笔记的一条极简备忘(<=25字，无长期习惯留空字符串)"
         }),
         "Rules:",
-        "- `usedTargetWords` must list ONLY target words that the user genuinely used (including valid inflections) in their input.",
+        "- `usedTargetWords` must list ONLY target words the learner genuinely used (including valid inflections).",
         "- Use concise snake_case `tag` values (e.g. tense_consistency, article_a_the, preposition_in_on_at, collocation, word_order, chinglish_literal, third_person_singular).",
-        "- Keep all explanations concise and practical."
+        "- Be concise and specific in Chinese explanations. Do not flatter, lecture, or use stiff translationese."
       ].join("\n");
 
       const userPrompt = [

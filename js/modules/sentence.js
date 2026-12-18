@@ -3,111 +3,114 @@
 
   const EL = (global.EL = global.EL || {});
 
+  const ICON_SPEAKER =
+    '<svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>';
+
   const BUILTIN_SCENARIOS = [
     {
       mode: "free",
       title: "向同事改约会议时间",
-      promptZh: "临时有紧急事项，请礼貌发消息说明想把原定会议改期。",
+      promptZh: "临时有事，礼貌发消息说明想把原定会议改期。",
       partnerLine: "",
-      hintZh: "可尝试结合 reschedule / clarify / appreciate 等词。"
+      hintZh: "可尝试用 reschedule / clarify / appreciate 等词。"
     },
     {
       mode: "free",
-      title: "咖啡店顺便邀约朋友",
-      promptZh: "快下班了，用轻松口语约同事或朋友去喝杯咖啡聊两句。",
+      title: "下班约朋友喝咖啡",
+      promptZh: "快下班了，用轻松口语约同事或朋友去喝杯咖啡。",
       partnerLine: "",
-      hintZh: "越口语越自然，不用像书面作文。"
+      hintZh: "尽量像日常聊天，不用写成书面语。"
     },
     {
       mode: "free",
       title: "解释为什么没及时回复",
-      promptZh: "昨天太忙漏看了消息，今天诚恳又自然地向对方致歉并说明情况。",
+      promptZh: "昨天太忙漏看了消息，自然地向对方致歉并说明情况。",
       partnerLine: "",
-      hintZh: "可先致歉，再一句话说明原因并给出下一步。"
+      hintZh: "先致歉，再一句话说明原因并给出下一步。"
     },
     {
       mode: "free",
-      title: "推荐一部喜欢的电影或书",
-      promptZh: "向外国朋友安利一部最近看过的好片/好书，说明亮点。",
+      title: "推荐一部电影或书",
+      promptZh: "向朋友推荐最近看过的电影或书，简单说明亮点。",
       partnerLine: "",
-      hintZh: "多用具体的感受词，少用单一的 very good。"
+      hintZh: "用具体一点的形容词，少用 single very good。"
     },
     {
       mode: "free",
-      title: "酒店前台反馈小问题",
-      promptZh: "入住酒店发现房间有点吵或空调声音大，礼貌沟通能否换一间。",
+      title: "酒店前台沟通换房",
+      promptZh: "入住后发现房间有点吵，礼貌沟通能否换一间。",
       partnerLine: "",
-      hintZh: "礼貌开场：Excuse me, would it be possible to..."
+      hintZh: "可以用 Excuse me, would it be possible to..."
     },
     {
       mode: "free",
       title: "周末计划临时调整",
-      promptZh: "原本打算周末去郊游，但看天气预报有雨，发消息和同伴商量备选计划。",
+      promptZh: "原计划周末出门，但预报有雨，和同伴商量备选安排。",
       partnerLine: "",
       hintZh: "可以用 Since it looks like rain..."
     },
     {
       mode: "free",
-      title: "向朋友表达感谢",
-      promptZh: "朋友昨天帮你解决了一个麻烦，发一句真诚接地气的感谢信息。",
+      title: "向朋友道谢",
+      promptZh: "朋友昨天帮了你一个忙，发一句自然的感谢消息。",
       partnerLine: "",
-      hintZh: "试试 I really appreciate you..."
+      hintZh: "可以试试 I really appreciate you..."
     },
     {
       mode: "free",
-      title: "向老板同步项目进展",
-      promptZh: "用 1-2 句简洁的话汇报：任务遇到点小卡点，但最终已经推进解决。",
+      title: "同步项目进展",
+      promptZh: "用 1–2 句话汇报：任务遇到小卡点，但已经解决。",
       partnerLine: "",
-      hintZh: "突出结果与时间点，语气专业自信。"
+      hintZh: "突出结果和时间点。"
     },
     {
       mode: "dialogue",
-      title: "朋友邀你晚饭但你在加班",
-      promptZh: "对方问你今晚要不要一起吃饭，请自然地回应你的真实情况。",
+      title: "朋友约晚饭但你在加班",
+      promptZh: "对方问你今晚要不要一起吃饭，按实际情况回复。",
       partnerLine: "Hey! A few of us are grabbing dinner at 7. Want to join?",
-      hintZh: "如果去不了，先感谢邀请再提议改天。"
+      hintZh: "去不了的话，先谢谢邀请再改约。"
     },
     {
       mode: "dialogue",
-      title: "同事确认截止日期",
-      promptZh: "同事发来消息核对方案提交时间，请清晰回复并补充提示。",
+      title: "同事确认截止时间",
+      promptZh: "同事发消息核对提交时间，清晰回复对方。",
       partnerLine: "Just checking — do we need to send the final draft by tomorrow noon?",
-      hintZh: "可以用 Just to clarify... 或确认并给一句安心的回复。"
+      hintZh: "可以用 Just to clarify... 或确认并补充一句。"
     },
     {
       mode: "dialogue",
       title: "餐厅点单被问忌口",
-      promptZh: "服务员问你对食物有没有过敏或特别要求，请自然回答。",
+      promptZh: "服务员问你有没有食物过敏或忌口，自然作答。",
       partnerLine: "Are there any allergies or dietary preferences I should know about?",
-      hintZh: "如无忌口可说 Nothing really, I'm good with anything."
+      hintZh: "没有忌口可以说 Nothing really, I'm good with anything."
     },
     {
       mode: "dialogue",
-      title: "老外夸你的英语/工作做得好",
-      promptZh: "别只会说 No, no, my English is poor，试着大方得体地回应赞美。",
+      title: "回应别人的夸奖",
+      promptZh: "对方夸你汇报做得很清楚，大方得体地回应。",
       partnerLine: "Your presentation was super clear! You explained the tricky part so well.",
-      hintZh: "大方收下夸奖：Thanks! That means a lot..."
+      hintZh: "可以直接收下赞美：Thanks! That means a lot..."
     },
     {
       mode: "dialogue",
-      title: "客服/店员问是否需要帮忙",
-      promptZh: "你在店里逛，店员过来询问是否需要协助，按需求回应。",
+      title: "店员问是否需要帮忙",
+      promptZh: "在店里逛时店员过来询问，按需回应即可。",
       partnerLine: "Hi there, let me know if you're looking for anything specific!",
-      hintZh: "只是随便看看可以说 I'm just browsing, thanks!"
+      hintZh: "随便看看可以说 I'm just browsing, thanks."
     },
     {
       mode: "dialogue",
       title: "朋友犹豫要不要换工作",
-      promptZh: "朋友向你倾诉选择困难，请给出简短的鼓励或建议。",
+      promptZh: "朋友在纠结新工作机会，给一句简短的看法或鼓励。",
       partnerLine: "I got an offer, but I'm honestly kind of nervous about starting over.",
-      hintZh: "试试 It's totally normal to feel..., but..."
+      hintZh: "可以试试 It's totally normal to feel..., but..."
     },
     {
       mode: "dialogue",
-      title: "旅行问路或确认乘车方向",
-      promptZh: "你在地铁站拿不准方向，回应好心路人的询问。",
+      title: "地铁站确认方向",
+      promptZh: "你在站台拿不准方向，回应路人的询问。",
       partnerLine: "You look a bit lost — heading toward downtown or the airport?",
-      hintZh: "先说谢谢，再简洁说明目的地。"
+      hintZh: "先道谢，再简单说明要去的地方。"
     }
   ];
 
@@ -213,19 +216,19 @@
       <div class="card" style="border-color:var(--primary);">
         <div class="row-between" style="margin-bottom:12px;">
           <div class="row">
-            <strong style="font-size:18px;">综合评分 ${EL.escapeHtml(fb.score)}</strong>
+            <strong style="font-size:18px;">评分 ${EL.escapeHtml(fb.score)}</strong>
             <span class="tag tag-success">清晰度 ${EL.escapeHtml(clarityVal)}</span>
-            <span class="tag">地道度 ${EL.escapeHtml(naturalnessVal)}</span>
+            <span class="tag">自然度 ${EL.escapeHtml(naturalnessVal)}</span>
           </div>
           <span class="cefr-badge cefr-badge-alt">
-            输出能力 ${meta.scoreDelta >= 0 ? "+" : ""}${meta.scoreDelta} (${meta.cefr ? EL.escapeHtml(meta.cefr.level) : ""})
+            表达 ${meta.scoreDelta >= 0 ? "+" : ""}${meta.scoreDelta} (${meta.cefr ? EL.escapeHtml(meta.cefr.level) : ""})
           </span>
         </div>
 
         ${
           meta.verifiedUsed && meta.verifiedUsed.length
             ? `<div class="banner" style="padding:10px 12px;margin-bottom:12px;">
-                <span>🎯 成功实战应用目标词：<strong>${meta.verifiedUsed.map((w) => EL.escapeHtml(w)).join("、")}</strong>（已提升掌握度！）</span>
+                <span>用到了目标词：<strong>${meta.verifiedUsed.map((w) => EL.escapeHtml(w)).join("、")}</strong>（已提升熟练度）</span>
               </div>`
             : ""
         }
@@ -233,7 +236,7 @@
         ${
           corrections.length
             ? `<div class="stack" style="margin-bottom:14px;">
-                <strong style="font-size:14px;">🔍 纠错与易错归档</strong>
+                <strong style="font-size:14px;">修改建议</strong>
                 ${corrections
                   .map(
                     (c) => `<div class="correction-item">
@@ -248,18 +251,18 @@
                   )
                   .join("")}
               </div>`
-            : `<div class="tag tag-success" style="margin-bottom:12px;">✅ 语法与搭配很准确，没有硬伤！</div>`
+            : `<div class="tag tag-success" style="margin-bottom:12px;">语法和搭配准确，没有明显问题</div>`
         }
 
         <div class="stack">
-          <strong style="font-size:14px;">🚀 三档地道升级表达（点🔊跟读张嘴练）</strong>
+          <strong style="font-size:14px;">参考改写</strong>
 
           ${
             tiers.minimal
               ? `<div class="tier-card">
                   <div class="row-between">
-                    <span class="tier-label">1. 最小纠错版（保留你的原句框架）</span>
-                    <button type="button" class="audio-btn" data-speak-sentence="${EL.escapeHtml(tiers.minimal)}">🔊 跟读</button>
+                    <span class="tier-label">最小修改</span>
+                    <button type="button" class="audio-btn" data-speak-sentence="${EL.escapeHtml(tiers.minimal)}">${ICON_SPEAKER} 跟读</button>
                   </div>
                   <div class="tier-text">${EL.escapeHtml(tiers.minimal)}</div>
                 </div>`
@@ -270,8 +273,8 @@
             tiers.casual
               ? `<div class="tier-card">
                   <div class="row-between">
-                    <span class="tier-label">2. 地道口语版（Native Casual · 最推荐日常张嘴说）</span>
-                    <button type="button" class="audio-btn" data-speak-sentence="${EL.escapeHtml(tiers.casual)}">🔊 跟读</button>
+                    <span class="tier-label">日常口语</span>
+                    <button type="button" class="audio-btn" data-speak-sentence="${EL.escapeHtml(tiers.casual)}">${ICON_SPEAKER} 跟读</button>
                   </div>
                   <div class="tier-text">${EL.escapeHtml(tiers.casual)}</div>
                 </div>`
@@ -282,8 +285,8 @@
             tiers.polished
               ? `<div class="tier-card">
                   <div class="row-between">
-                    <span class="tier-label">3. 进阶得体版（Polished · 邮件/职场可用）</span>
-                    <button type="button" class="audio-btn" data-speak-sentence="${EL.escapeHtml(tiers.polished)}">🔊 跟读</button>
+                    <span class="tier-label">更正式</span>
+                    <button type="button" class="audio-btn" data-speak-sentence="${EL.escapeHtml(tiers.polished)}">${ICON_SPEAKER} 跟读</button>
                   </div>
                   <div class="tier-text">${EL.escapeHtml(tiers.polished)}</div>
                 </div>`
@@ -294,20 +297,20 @@
         ${
           fb.nativeTip
             ? `<div class="example-box" style="margin-top:12px;">
-                <strong>💡 老外思维点拨：</strong>${EL.escapeHtml(fb.nativeTip)}
+                <strong>表达差异：</strong>${EL.escapeHtml(fb.nativeTip)}
               </div>`
             : ""
         }
 
         ${
           fb.memoryNote
-            ? `<div class="hint" style="margin-top:8px;">🧠 已写入个人记忆本：${EL.escapeHtml(fb.memoryNote)}</div>`
+            ? `<div class="hint" style="margin-top:8px;">已记入备忘：${EL.escapeHtml(fb.memoryNote)}</div>`
             : ""
         }
 
         <div class="row-between" style="margin-top:14px;">
-          <button type="button" class="btn btn-ghost btn-sm" id="btn-retry-sentence">🔁 换个地道说法重写一次</button>
-          <button type="button" class="btn btn-primary btn-sm" id="btn-next-sentence">下一题场景 →</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-retry-sentence">重写一次</button>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-next-sentence">换下一题</button>
         </div>
       </div>
     `;
@@ -341,26 +344,26 @@
     rootEl.innerHTML = `
       <div class="page-head">
         <div>
-          <h1 class="page-title">造句实战 · 告别哑巴英语</h1>
-          <p class="page-sub">把刚学的词直接放到真实情景里开口/写出来，AI 私教逐级润色</p>
+          <h1 class="page-title">造句</h1>
+          <p class="page-sub">结合刚学的词在日常语境里练习表达</p>
         </div>
-        <span class="cefr-badge cefr-badge-alt">输出能力 ${EL.escapeHtml(outCefr.level)} (${outCefr.score})</span>
+        <span class="cefr-badge cefr-badge-alt">表达 ${EL.escapeHtml(outCefr.level)} (${outCefr.score})</span>
       </div>
 
       <div class="card">
         <div class="row-between" style="margin-bottom:10px;">
           <div class="chip-list">
-            <button type="button" class="chip ${mode === "free" ? "is-selected" : ""}" data-sent-mode="free">✍️ 自由场景造句</button>
-            <button type="button" class="chip ${mode === "dialogue" ? "is-selected" : ""}" data-sent-mode="dialogue">💬 情景对话回复</button>
+            <button type="button" class="chip ${mode === "free" ? "is-selected" : ""}" data-sent-mode="free">情景造句</button>
+            <button type="button" class="chip ${mode === "dialogue" ? "is-selected" : ""}" data-sent-mode="dialogue">对话回复</button>
           </div>
           <div class="row">
-            <button type="button" class="btn btn-sm btn-ghost" id="btn-shuffle-words">🎲 换一组词</button>
-            <button type="button" class="btn btn-sm btn-ghost" id="btn-pick-sent-words">自选单词</button>
+            <button type="button" class="btn btn-sm btn-ghost" id="btn-shuffle-words">换一组词</button>
+            <button type="button" class="btn btn-sm btn-ghost" id="btn-pick-sent-words">选词</button>
           </div>
         </div>
 
         <div class="field" style="margin-bottom:12px;">
-          <span class="field-label">建议用上这些词（点击可听发音，不强求全用完）：</span>
+          <span class="field-label">参考词（点击听发音，不必全用）</span>
           <div class="chip-list">
             ${
               targetWords.length
@@ -368,8 +371,8 @@
                     .map((w) => {
                       const rec = EL.Store.getWord(w);
                       return `<span class="tag">
-                        <button type="button" style="border:0;background:none;padding:0;font-weight:700;" data-speak-target="${EL.escapeHtml(w)}">
-                          🔊 ${EL.escapeHtml(w)}
+                        <button type="button" style="border:0;background:none;padding:0;font-weight:700;display:inline-flex;align-items:center;gap:4px;" data-speak-target="${EL.escapeHtml(w)}">
+                          ${ICON_SPEAKER} ${EL.escapeHtml(w)}
                         </button>
                         ${rec ? `<span class="hint">${EL.escapeHtml(rec.meaning)}</span>` : ""}
                         <button type="button" style="border:0;background:none;padding:0 2px;font-weight:800;" data-rm-sent-word="${EL.escapeHtml(w)}" aria-label="移除">×</button>
@@ -383,11 +386,11 @@
 
         <div class="scenario-box">
           <div class="row-between">
-            <strong>📌 ${EL.escapeHtml(scenario.title)}</strong>
+            <strong>${EL.escapeHtml(scenario.title)}</strong>
             <div class="row">
-              <button type="button" class="btn btn-sm btn-ghost" id="btn-next-builtin">换预设情景</button>
+              <button type="button" class="btn btn-sm btn-ghost" id="btn-next-builtin">换一个</button>
               <button type="button" class="btn btn-sm btn-soft" id="btn-ai-scenario" ${isGeneratingScenario ? "disabled" : ""}>
-                ${isGeneratingScenario ? '<span class="spinner"></span>' : "✨ AI 定制情景"}
+                ${isGeneratingScenario ? '<span class="spinner"></span>' : "按词定制"}
               </button>
             </div>
           </div>
@@ -397,24 +400,24 @@
               ? `<div class="example-box" style="margin-top:8px;">
                   <div class="row-between">
                     <span><strong>对方说：</strong>"${EL.escapeHtml(scenario.partnerLine)}"</span>
-                    <button type="button" class="audio-btn" data-speak-sentence="${EL.escapeHtml(scenario.partnerLine)}">🔊 听对方说</button>
+                    <button type="button" class="audio-btn" data-speak-sentence="${EL.escapeHtml(scenario.partnerLine)}">${ICON_SPEAKER} 听对方说</button>
                   </div>
                 </div>`
               : ""
           }
-          ${scenario.hintZh ? `<div class="hint" style="margin-top:6px;">💡 ${EL.escapeHtml(scenario.hintZh)}</div>` : ""}
+          ${scenario.hintZh ? `<div class="hint" style="margin-top:6px;">提示：${EL.escapeHtml(scenario.hintZh)}</div>` : ""}
         </div>
 
         <div class="stack" style="margin-top:12px;">
           <textarea
             id="sentence-input"
             class="textarea"
-            placeholder="写出你想说的英文（1–2 句即可）。手机端可直接点键盘麦克风语音转文字「说」出来！"
+            placeholder="用 1–2 句英文写下来（手机可直接语音输入）"
           >${EL.escapeHtml(userText)}</textarea>
           <div class="row-between">
-            <span class="hint">别怕犯错！语法、介词、中式直译都会被记进个人易错画像。</span>
+            <span class="hint">提交后会自动记录常错的地方</span>
             <button type="button" class="btn btn-primary" id="btn-submit-sentence" ${isEvaluating ? "disabled" : ""}>
-              ${isEvaluating ? '<span class="spinner"></span> AI 私教批改中...' : "🚀 提交给 AI 批改 (Ctrl+Enter)"}
+              ${isEvaluating ? '<span class="spinner"></span> 批改中...' : "提交批改 (Ctrl+Enter)"}
             </button>
           </div>
         </div>
@@ -426,8 +429,8 @@
         logs.length
           ? `<div class="card" style="margin-top:14px;">
               <div class="row-between">
-                <strong>📜 近期造句实战记录 (${logs.length})</strong>
-                <button type="button" class="btn btn-sm btn-ghost" id="btn-toggle-history">${showHistory ? "收起" : "展开查看"}</button>
+                <strong>历史记录 (${logs.length})</strong>
+                <button type="button" class="btn btn-sm btn-ghost" id="btn-toggle-history">${showHistory ? "收起" : "展开"}</button>
               </div>
               ${
                 showHistory
@@ -437,15 +440,15 @@
                         .map(
                           (l) => `<div class="example-box">
                             <div class="row-between">
-                              <span class="tag">${EL.escapeHtml(l.scenarioTitle || "情景造句")} · ${EL.escapeHtml(l.score)}分</span>
+                              <span class="tag">${EL.escapeHtml(l.scenarioTitle || "造句")} · ${EL.escapeHtml(l.score)}分</span>
                               <span class="hint">${EL.escapeHtml(EL.todayStr(new Date(l.createdAt)))}</span>
                             </div>
-                            <div style="margin-top:6px;"><strong>你的表达：</strong>${EL.escapeHtml(l.userInput)}</div>
+                            <div style="margin-top:6px;"><strong>你的句子：</strong>${EL.escapeHtml(l.userInput)}</div>
                             ${
                               l.casual
                                 ? `<div class="row-between" style="margin-top:4px;">
-                                    <span style="color:var(--success);"><strong>地道参考：</strong>${EL.escapeHtml(l.casual)}</span>
-                                    <button type="button" class="audio-btn" data-speak-sentence="${EL.escapeHtml(l.casual)}">🔊</button>
+                                    <span style="color:var(--success);"><strong>口语参考：</strong>${EL.escapeHtml(l.casual)}</span>
+                                    <button type="button" class="audio-btn" data-speak-sentence="${EL.escapeHtml(l.casual)}">${ICON_SPEAKER}</button>
                                   </div>`
                                 : ""
                             }
@@ -530,7 +533,7 @@
         try {
           customScenario = await EL.LLM.generateScenario({ targetWords, mode });
           lastFeedback = null;
-          EL.App.toast("已生成专属场景", "success");
+          EL.App.toast("已生成新情景", "success");
         } catch (err) {
           EL.App.toast(err.message || "场景生成失败", "danger");
         } finally {
@@ -585,7 +588,7 @@
           lastFeedback = feedback;
           lastResultMeta = meta;
           EL.App.updateChrome();
-          EL.App.toast("批改完成，已同步更新个人记忆！", "success");
+          EL.App.toast("批改完成", "success");
         } catch (err) {
           EL.App.toast(err.message || "批改失败", "danger");
         } finally {

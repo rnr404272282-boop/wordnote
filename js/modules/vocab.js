@@ -3,8 +3,10 @@
 
   const EL = (global.EL = global.EL || {});
 
-  const TOPICS = ["日常交流", "职场沟通", "旅行出行", "餐厅美食", "科技数码", "观点表达"];
-  const ARTICLE_STYLES = ["趣味故事", "日常对话", "职场邮件", "迷你新闻"];
+  const TOPICS = ["日常交流", "职场沟通", "旅行出行", "餐厅点单", "科技数码", "观点表达"];
+  const ARTICLE_STYLES = ["日常故事", "对话", "工作邮件", "简讯"];
+  const ICON_SPEAKER =
+    '<svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>';
 
   let rootEl = null;
   let activeSubTab = "learn";
@@ -87,10 +89,10 @@
     return `
       <div class="audio-pair">
         <button type="button" class="audio-btn" data-speak-word="${safeWord}" data-accent="en-US" title="美式发音">
-          🔊 US
+          ${ICON_SPEAKER} US
         </button>
         <button type="button" class="audio-btn" data-speak-word="${safeWord}" data-accent="en-GB" title="英式发音">
-          🔊 UK
+          ${ICON_SPEAKER} UK
         </button>
         ${label ? `<span class="hint">${EL.escapeHtml(label)}</span>` : ""}
       </div>
@@ -128,23 +130,23 @@
             ? `<div class="example-box">
                 <div class="row-between">
                   <span>${EL.escapeHtml(w.example)}</span>
-                  <button type="button" class="audio-btn" data-speak-text="${EL.escapeHtml(w.example)}">🔊 读例句</button>
+                  <button type="button" class="audio-btn" data-speak-text="${EL.escapeHtml(w.example)}">${ICON_SPEAKER} 读例句</button>
                 </div>
                 ${w.exampleZh ? `<div class="hint" style="margin-top:4px;">${EL.escapeHtml(w.exampleZh)}</div>` : ""}
               </div>`
             : ""
         }
 
-        ${w.tip ? `<div class="hint">💡 助记：${EL.escapeHtml(w.tip)}</div>` : ""}
+        ${w.tip ? `<div class="hint">助记：${EL.escapeHtml(w.tip)}</div>` : ""}
 
         ${
           options.showActions !== false
             ? `<div class="row-between" style="margin-top:4px;">
                 <button type="button" class="btn btn-sm ${isMastered ? "btn-success" : "btn-ghost"}" data-toggle-mastered="${EL.escapeHtml(w.key)}">
-                  ${isMastered ? "✓ 已掌握（点此恢复学习）" : "已认识（跳过）"}
+                  ${isMastered ? "已掌握（恢复学习）" : "已认识（跳过）"}
                 </button>
                 <button type="button" class="btn btn-sm btn-soft" data-send-sentence="${EL.escapeHtml(w.key)}">
-                  💬 用它造句
+                  去造句
                 </button>
               </div>`
             : ""
@@ -164,13 +166,13 @@
     return `
       <div class="card">
         <div class="card-title">
-          <span>✨ AI 智能定制今日新词</span>
-          <span class="cefr-badge">当前词汇 ${EL.escapeHtml(cefr.level)} (${cefr.score})</span>
+          <span>生成今日新词</span>
+          <span class="cefr-badge">当前 ${EL.escapeHtml(cefr.level)} (${cefr.score})</span>
         </div>
 
         <div class="stack">
           <div class="field">
-            <span class="field-label">选择场景主题</span>
+            <span class="field-label">主题</span>
             <div class="chip-list">
               ${TOPICS.map(
                 (t) => `<button type="button" class="chip ${selectedTopic === t && !customTopic ? "is-selected" : ""}" data-topic="${EL.escapeHtml(t)}">${EL.escapeHtml(t)}</button>`
@@ -180,27 +182,27 @@
 
           <div class="grid-2">
             <div class="field">
-              <label class="field-label" for="custom-topic-input">或自由输入感兴趣的话题（优先使用）</label>
-              <input id="custom-topic-input" class="input" type="text" placeholder="例如：租房沟通、看病、产品评审..." value="${EL.escapeHtml(customTopic)}" />
+              <label class="field-label" for="custom-topic-input">自定义话题（优先使用）</label>
+              <input id="custom-topic-input" class="input" type="text" placeholder="例如：租房、看病、项目评审..." value="${EL.escapeHtml(customTopic)}" />
             </div>
             <div class="field">
-              <label class="field-label" for="batch-count-select">本批生成词数（1次 API 请求）</label>
+              <label class="field-label" for="batch-count-select">每次词数</label>
               <select id="batch-count-select" class="select">
-                <option value="4" ${batchCount === 4 ? "selected" : ""}>4 个词（轻量）</option>
-                <option value="6" ${batchCount === 6 ? "selected" : ""}>6 个词（推荐）</option>
-                <option value="8" ${batchCount === 8 ? "selected" : ""}>8 个词（进阶）</option>
+                <option value="4" ${batchCount === 4 ? "selected" : ""}>4 个词</option>
+                <option value="6" ${batchCount === 6 ? "selected" : ""}>6 个词</option>
+                <option value="8" ${batchCount === 8 ? "selected" : ""}>8 个词</option>
               </select>
             </div>
           </div>
 
           <div class="row-between">
-            <span class="hint">自动避开已学单词，按 ${EL.escapeHtml(cefr.level)} 略高一阶生成并立刻保存本地。</span>
+            <span class="hint">自动避开已学词，按当前 ${EL.escapeHtml(cefr.level)} 水平适当拔高。</span>
             <button type="button" class="btn btn-primary" id="btn-gen-words" ${isGeneratingWords ? "disabled" : ""}>
-              ${isGeneratingWords ? '<span class="spinner"></span> 正在生成中...' : "🚀 生成今日新词"}
+              ${isGeneratingWords ? '<span class="spinner"></span> 生成中...' : "生成新词"}
             </button>
           </div>
           ${!settings.apiKey && !/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(settings.apiBaseUrl || "")
-            ? `<div class="hint" style="color:var(--warn);">提示：尚未配置 API Key，可先去「记忆与设置」填写，或在首页点击「加载示例数据」离线体验。</div>`
+            ? `<div class="hint" style="color:var(--warn);">尚未配置 API Key，可先到「设置」填写，或在首页载入示例词离线试用。</div>`
             : ""}
         </div>
       </div>
@@ -209,17 +211,16 @@
         words.length
           ? `<div class="stack" style="margin-top:14px;">
               <div class="row-between">
-                <strong>本批新词（已自动入库，${words.length} 个）</strong>
+                <strong>本批新词（${words.length} 个，已保存）</strong>
                 <div class="row">
-                  <button type="button" class="btn btn-sm btn-soft" data-jump-subtab="dictation">去听写巩固</button>
-                  <button type="button" class="btn btn-sm btn-primary" data-jump-subtab="article">生成今日短文 →</button>
+                  <button type="button" class="btn btn-sm btn-soft" data-jump-subtab="dictation">去听写</button>
+                  <button type="button" class="btn btn-sm btn-primary" data-jump-subtab="article">生成短文</button>
                 </div>
               </div>
               ${words.map((w) => renderWordCard(w)).join("")}
             </div>`
           : `<div class="card empty-state">
-              <div style="font-size:28px;margin-bottom:6px;">🌱</div>
-              <div>选好主题后点击「生成今日新词」，AI 会根据你的实时水平与易错点量身出词。</div>
+              <div>选好主题后点「生成新词」，会按当前水平生成生词并自动保存。</div>
             </div>`
       }
     `;
@@ -300,23 +301,21 @@
     if (!allCount) {
       return `
         <div class="card empty-state">
-          <div style="font-size:28px;margin-bottom:6px;">🗂️</div>
-          <div>词库还是空的，先去「学新词」生成或去首页「加载示例数据」吧。</div>
+          <div>词库还是空的，先去「学新词」生成或去首页载入示例词。</div>
           <button type="button" class="btn btn-primary" style="margin-top:12px;" data-jump-subtab="learn">去学新词</button>
         </div>
       `;
     }
 
     if (!reviewQueue.length || reviewIndex >= reviewQueue.length) {
-      const doneTitle = dueCount === 0 && !reviewQueue.length ? "🎉 今日到期复习已清零！" : "🎉 本轮复习已完成！";
+      const doneTitle = dueCount === 0 && !reviewQueue.length ? "今天的复习已完成" : "本轮复习已完成";
       return `
         <div class="card empty-state">
-          <div style="font-size:32px;margin-bottom:8px;">🎉</div>
           <h3 style="margin:0 0 6px;">${doneTitle}</h3>
-          <p class="hint">当前到期复习词：${dueCount} 个 · 词库总计：${allCount} 个</p>
+          <p class="hint">待复习 ${dueCount} 词 · 词库共 ${allCount} 词</p>
           <div class="row" style="justify-content:center;margin-top:12px;">
-            <button type="button" class="btn btn-soft" id="btn-review-all">自由抽查全部单词（0 Token）</button>
-            <button type="button" class="btn btn-primary" data-jump-subtab="dictation">去听写单词 →</button>
+            <button type="button" class="btn btn-soft" id="btn-review-all">自由抽查全部单词</button>
+            <button type="button" class="btn btn-primary" data-jump-subtab="dictation">去听写</button>
           </div>
         </div>
       `;
@@ -330,11 +329,10 @@
     if (!q || !w) {
       return `
         <div class="card empty-state">
-          <div style="font-size:32px;margin-bottom:8px;">🎉</div>
           <h3 style="margin:0 0 6px;">本轮复习已结束</h3>
-          <p class="hint">当前到期复习词：${dueCount} 个 · 词库总计：${allCount} 个</p>
+          <p class="hint">待复习 ${dueCount} 词 · 词库共 ${allCount} 词</p>
           <div class="row" style="justify-content:center;margin-top:12px;">
-            <button type="button" class="btn btn-soft" id="btn-review-all">自由抽查全部单词（0 Token）</button>
+            <button type="button" class="btn btn-soft" id="btn-review-all">自由抽查全部单词</button>
           </div>
         </div>
       `;
@@ -343,10 +341,10 @@
     const progressPct = Math.round(((reviewIndex + 1) / reviewQueue.length) * 100);
     const reviewModeBadge =
       reviewMode === "ai"
-        ? "✨ AI 全新语境考题"
+        ? "新语境题"
         : reviewIsFreePractice
-          ? "⚡ 自由加练（0 Token）"
-          : "⚡ 到期复习（0 Token）";
+          ? "自由复习"
+          : "到期复习";
 
     return `
       <div class="card">
@@ -372,16 +370,16 @@
                         <div><strong>${EL.escapeHtml(w.pos)}</strong> ${EL.escapeHtml(w.meaning)}</div>
                         ${w.example ? `<div style="margin-top:6px;">${EL.escapeHtml(w.example)}</div>` : ""}
                         ${w.exampleZh ? `<div class="hint">${EL.escapeHtml(w.exampleZh)}</div>` : ""}
-                        ${w.tip ? `<div class="hint" style="margin-top:4px;">💡 ${EL.escapeHtml(w.tip)}</div>` : ""}
+                        ${w.tip ? `<div class="hint" style="margin-top:4px;">助记：${EL.escapeHtml(w.tip)}</div>` : ""}
                       </div>
                       <div class="row" style="justify-content:center;margin-top:8px;">
-                        <button type="button" class="btn btn-danger btn-sm" data-recall-grade="again">忘记了</button>
-                        <button type="button" class="btn btn-ghost btn-sm" data-recall-grade="hard">有点模糊</button>
+                        <button type="button" class="btn btn-danger btn-sm" data-recall-grade="again">忘了</button>
+                        <button type="button" class="btn btn-ghost btn-sm" data-recall-grade="hard">模糊</button>
                         <button type="button" class="btn btn-primary btn-sm" data-recall-grade="good">记得</button>
-                        <button type="button" class="btn btn-success btn-sm" data-recall-grade="easy">秒答</button>
+                        <button type="button" class="btn btn-success btn-sm" data-recall-grade="easy">很熟</button>
                       </div>`
                     : `<div style="margin-top:10px;">
-                        <button type="button" class="btn btn-primary" id="btn-reveal-recall">显示释义与例句</button>
+                        <button type="button" class="btn btn-primary" id="btn-reveal-recall">查看释义</button>
                       </div>`
                 }
               </div>`
@@ -390,13 +388,13 @@
                   q.type === "choice"
                     ? `<div class="row-between">
                         <div>
-                          <div class="hint">请选择该单词的准确释义</div>
+                          <div class="hint">选择词义</div>
                           <div class="word-term" style="font-size:26px;">${EL.escapeHtml(w.word)}</div>
                         </div>
                         ${renderAudioButtons(w.word)}
                       </div>`
                     : `<div>
-                        <div class="hint" style="margin-bottom:6px;">根据语境选词填空${reviewMode === "ai" ? "（AI 新造语境）" : ""}</div>
+                        <div class="hint" style="margin-bottom:6px;">根据语境选词${reviewMode === "ai" ? "（新例句）" : ""}</div>
                         <div class="example-box" style="font-size:16px;font-weight:600;">${EL.escapeHtml(q.sentenceWithBlank)}</div>
                       </div>`
                 }
@@ -423,20 +421,20 @@
           reviewAnswered
             ? `<div class="example-box" style="margin-top:14px;">
                 <div class="row-between">
-                  <strong>${reviewAnswered.correct ? "✅ 回答正确" : "❌ 记错了，已自动降低难度并安排巩固"}</strong>
+                  <strong>${reviewAnswered.correct ? "答对了" : "答错了 · 稍后会再考"}</strong>
                   <span class="tag">${EL.escapeHtml(reviewAnswered.result.nextReviewText)} · 词汇分 ${reviewAnswered.result.scoreDelta >= 0 ? "+" : ""}${reviewAnswered.result.scoreDelta}</span>
                 </div>
                 ${q.explanationZh ? `<div class="hint" style="margin-top:4px;">${EL.escapeHtml(q.explanationZh)}</div>` : ""}
                 <div class="row-between" style="margin-top:10px;">
-                  <button type="button" class="btn btn-sm btn-soft" data-send-sentence="${EL.escapeHtml(w.key)}">💬 去造句练这个词</button>
-                  <button type="button" class="btn btn-sm btn-primary" id="btn-review-next">下一题 →</button>
+                  <button type="button" class="btn btn-sm btn-soft" data-send-sentence="${EL.escapeHtml(w.key)}">用它造句</button>
+                  <button type="button" class="btn btn-sm btn-primary" id="btn-review-next">下一题</button>
                 </div>
               </div>`
             : `<div class="row-between" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);">
                 <button type="button" class="btn btn-sm btn-soft" id="btn-ai-quiz" ${isLoadingQuiz ? "disabled" : ""}>
-                  ${isLoadingQuiz ? '<span class="spinner"></span> AI 出新题...' : "✨ AI 换全新语境考我"}
+                  ${isLoadingQuiz ? '<span class="spinner"></span> 生成中...' : "换个新例句"}
                 </button>
-                <button type="button" class="btn btn-sm btn-ghost" id="btn-review-skip">跳过此词</button>
+                <button type="button" class="btn btn-sm btn-ghost" id="btn-review-skip">跳过</button>
               </div>`
         }
       </div>
@@ -496,8 +494,7 @@
     if (!allCount) {
       return `
         <div class="card empty-state">
-          <div style="font-size:28px;margin-bottom:6px;">🎧</div>
-          <div>词库为空，先去学新词或加载示例数据后再来听写。</div>
+          <div>词库为空，先去学新词或载入示例词。</div>
         </div>
       `;
     }
@@ -516,7 +513,7 @@
           </div>
           <div class="row">
             <button type="button" class="btn btn-sm btn-ghost" id="dict-accent-toggle">
-              ${settings.accent === "en-GB" ? "🇬🇧 英音" : "🇺🇸 美音"}
+              ${settings.accent === "en-GB" ? "英音 UK" : "美音 US"}
             </button>
           </div>
         </div>
@@ -524,14 +521,13 @@
         ${
           !dictQueue.length
             ? `<div class="empty-state">
-                <div style="font-size:30px;margin-bottom:6px;">🎧</div>
                 <div>${
                   dictPool === "weak"
-                    ? "暂无易错词记录 🎉"
+                    ? "暂无易错词记录"
                     : dictPool === "due"
-                      ? "当前暂无到期复习词 🎉"
+                      ? "当前暂无到期复习词"
                       : dictPool === "today"
-                        ? "今日还没有新学或答错的词"
+                        ? "今天还没有新学或答错的词"
                         : "当前词库为空"
                 }</div>
                 ${
@@ -542,16 +538,15 @@
               </div>`
             : !curWord
               ? `<div class="empty-state">
-                  <div style="font-size:30px;margin-bottom:6px;">🎧</div>
-                  <div>这一组听写已全部完成！</div>
-                  <button type="button" class="btn btn-primary" style="margin-top:12px;" id="btn-dict-restart">再听写一轮</button>
+                  <div>这一组听写已完成</div>
+                  <button type="button" class="btn btn-primary" style="margin-top:12px;" id="btn-dict-restart">再听一轮</button>
                 </div>`
               : `<div class="dictation-box">
-                <div class="hint" style="margin-bottom:10px;">听写第 ${dictIndex + 1} / ${dictQueue.length} 词（桌面端按 R 重播）</div>
+                <div class="hint" style="margin-bottom:10px;">第 ${dictIndex + 1} / ${dictQueue.length} 词（按 R 重播）</div>
                 <div class="row" style="justify-content:center;margin-bottom:14px;">
-                  <button type="button" class="btn btn-primary" id="btn-dict-play">🔊 播放发音</button>
+                  <button type="button" class="btn btn-primary" id="btn-dict-play">${ICON_SPEAKER} 播放发音</button>
                   <button type="button" class="btn btn-ghost" id="btn-dict-hint">
-                    ${dictHintVisible ? "隐藏提示" : "看中文与词性提示"}
+                    ${dictHintVisible ? "隐藏释义" : "显示释义"}
                   </button>
                 </div>
 
@@ -566,7 +561,7 @@
                     id="dict-input"
                     class="input dictation-input"
                     type="text"
-                    placeholder="听音输入完整英文单词..."
+                    placeholder="输入听到的单词"
                     value="${dictSubmitted ? EL.escapeHtml(dictSubmitted.typed) : ""}"
                     ${dictSubmitted ? "readonly" : ""}
                     autocomplete="off"
@@ -576,7 +571,7 @@
                   />
                   ${
                     !dictSubmitted
-                      ? `<button type="submit" class="btn btn-success" style="min-width:180px;">提交核对 (Enter)</button>`
+                      ? `<button type="submit" class="btn btn-success" style="min-width:180px;">核对 (Enter)</button>`
                       : ""
                   }
                 </form>
@@ -586,7 +581,7 @@
                     ? `<div class="stack" style="margin-top:16px;text-align:left;">
                         <div style="text-align:center;">
                           <div style="margin-bottom:6px;font-weight:700;">
-                            ${dictSubmitted.diff.exact ? "✅ 拼写完全正确！" : "❌ 拼写有误，已自动标红差异并计入易错本"}
+                            ${dictSubmitted.diff.exact ? "拼写正确" : "拼写有误，已标出差异并记入错题"}
                           </div>
                           <div class="diff-wrap">${dictSubmitted.diff.html}</div>
                           <div class="hint" style="margin-top:6px;">
@@ -595,7 +590,7 @@
                         </div>
                         ${renderWordCard(curWord)}
                         <div style="text-align:center;">
-                          <button type="button" class="btn btn-primary" id="btn-dict-next">下一词 →</button>
+                          <button type="button" class="btn btn-primary" id="btn-dict-next">下一词</button>
                         </div>
                       </div>`
                     : ""
@@ -705,7 +700,7 @@
     return `
       <div class="card">
         <div class="card-title">
-          <span>📰 今日单词生成阅读短文</span>
+          <span>用今天学的词生成短文</span>
           <button type="button" class="btn btn-sm btn-ghost" id="btn-pick-art-words">调整选词 (${selectedArticleWords.length})</button>
         </div>
 
@@ -718,7 +713,7 @@
                       (w) => `<span class="tag">${EL.escapeHtml(w)} <button type="button" style="border:0;background:none;padding:0 2px;font-weight:800;" data-remove-art-word="${EL.escapeHtml(w)}" aria-label="移除">×</button></span>`
                     )
                     .join("")
-                : `<span class="hint">暂无可用单词，请先去「学新词」或「加载示例数据」。</span>`
+                : `<span class="hint">暂无可用词，先去学新词或载入示例词。</span>`
             }
           </div>
 
@@ -730,7 +725,7 @@
             </div>
 
             <button type="button" class="btn btn-primary" id="btn-gen-article" ${isGeneratingArticle || !selectedArticleWords.length ? "disabled" : ""}>
-              ${isGeneratingArticle ? '<span class="spinner"></span> 正在创作短文...' : "✨ 生成语境短文"}
+              ${isGeneratingArticle ? '<span class="spinner"></span> 生成中...' : "生成短文"}
             </button>
           </div>
         </div>
@@ -742,11 +737,11 @@
               <div class="row-between" style="margin-bottom:10px;">
                 <div>
                   <h3 style="margin:0;">${EL.escapeHtml(current.title || "Daily Reading")}</h3>
-                  <span class="hint">${EL.escapeHtml(current.style || "短文")} · ${EL.escapeHtml(current.date || "")} · 点击黄色高亮单词查词</span>
+                  <span class="hint">${EL.escapeHtml(current.style || "短文")} · ${EL.escapeHtml(current.date || "")} · 点高亮词查义</span>
                 </div>
                 <div class="row">
                   <button type="button" class="btn btn-sm btn-soft" id="btn-read-article">
-                    ${isReadingArticle ? "⏹ 停止朗读" : "🔊 朗读全文"}
+                    ${isReadingArticle ? "停止朗读" : `${ICON_SPEAKER} 朗读全文`}
                   </button>
                   <button type="button" class="btn btn-sm btn-ghost" id="btn-toggle-trans">
                     ${showTranslation ? "隐藏译文" : "查看译文"}
@@ -763,8 +758,8 @@
               }
 
               <div class="row-between" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);">
-                <span class="hint">读完顺手应用一下，彻底记住这些词！</span>
-                <button type="button" class="btn btn-primary btn-sm" id="btn-art-to-sentence">💬 用这些词去造句实战 →</button>
+                <span class="hint">读完可以顺手造句巩固。</span>
+                <button type="button" class="btn btn-primary btn-sm" id="btn-art-to-sentence">用这些词造句</button>
               </div>
             </div>`
           : ""
@@ -773,7 +768,7 @@
       ${
         articles.length > 1
           ? `<div class="card">
-              <div class="card-title"><span>📚 已缓存短文（回看零 Token）</span></div>
+              <div class="card-title"><span>已保存短文</span></div>
               <div class="stack">
                 ${articles
                   .map(
@@ -837,7 +832,7 @@
                 ${wrongs > 0 ? `<span class="tag tag-danger">错 ${wrongs} 次</span>` : ""}
               </div>
               <div class="row">
-                <button type="button" class="btn btn-sm btn-soft" data-send-sentence="${EL.escapeHtml(w.key)}">💬 造句练它</button>
+                <button type="button" class="btn btn-sm btn-soft" data-send-sentence="${EL.escapeHtml(w.key)}">造句</button>
                 <button type="button" class="btn btn-sm btn-ghost" data-del-word="${EL.escapeHtml(w.key)}">删除</button>
               </div>
             </div>
@@ -880,11 +875,11 @@
     if (activeSubTab !== "dictation") cleanupDictationKeys();
 
     const subTabs = [
-      { id: "learn", label: "✨ 学新词" },
-      { id: "review", label: "🧠 智能复习" },
-      { id: "dictation", label: "🎧 听写" },
-      { id: "article", label: "📰 今日短文" },
-      { id: "wordbook", label: "📖 词库" }
+      { id: "learn", label: "学新词" },
+      { id: "review", label: "复习" },
+      { id: "dictation", label: "听写" },
+      { id: "article", label: "短文" },
+      { id: "wordbook", label: "词库" }
     ];
 
     let bodyHtml = "";
@@ -897,8 +892,8 @@
     rootEl.innerHTML = `
       <div class="page-head">
         <div>
-          <h1 class="page-title">单词与语境短文</h1>
-          <p class="page-sub">AI 动态出词 + 本地零 Token 复习听写 + 今日词生成阅读</p>
+          <h1 class="page-title">单词</h1>
+          <p class="page-sub">学新词、复习、听写与短文阅读</p>
         </div>
       </div>
 
@@ -1094,7 +1089,7 @@
           lastGeneratedKeys = savedKeys;
           selectedArticleWords = []; // Refresh default article pool with today's new words
           EL.App.updateChrome();
-          EL.App.toast(`已生成并保存 ${savedKeys.length} 个新词`, "success");
+          EL.App.toast(`已生成 ${savedKeys.length} 个新词`, "success");
         } catch (err) {
           EL.App.toast(err.message || "生成失败", "danger");
         } finally {
@@ -1322,7 +1317,7 @@
           });
           activeArticleId = saved.id;
           showTranslation = false;
-          EL.App.toast("短文已生成并自动缓存", "success");
+          EL.App.toast("短文已保存", "success");
         } catch (err) {
           EL.App.toast(err.message || "短文生成失败", "danger");
         } finally {

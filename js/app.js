@@ -9,10 +9,10 @@
   let showApiKey = false;
 
   const VIEW_TITLES = {
-    dashboard: "今日学习",
-    vocab: "单词与短文",
-    sentence: "造句实战",
-    settings: "记忆与设置"
+    dashboard: "今日",
+    vocab: "单词",
+    sentence: "造句",
+    settings: "设置"
   };
 
   function applyTheme(theme) {
@@ -33,11 +33,11 @@
     const isUK = state.settings.accent === "en-GB";
     const sbAcc = document.getElementById("sb-accent-label");
     const tbAcc = document.getElementById("tb-accent-label");
-    if (sbAcc) sbAcc.textContent = isUK ? "🇬🇧 英式" : "🇺🇸 美式";
-    if (tbAcc) tbAcc.textContent = isUK ? "🇬🇧 UK" : "🇺🇸 US";
+    if (sbAcc) sbAcc.textContent = isUK ? "英音 UK" : "美音 US";
+    if (tbAcc) tbAcc.textContent = isUK ? "UK" : "US";
 
     const tbTitle = document.getElementById("topbar-title");
-    if (tbTitle) tbTitle.textContent = VIEW_TITLES[currentView] || "LexiFlow";
+    if (tbTitle) tbTitle.textContent = VIEW_TITLES[currentView] || "WordNote";
 
     document.querySelectorAll("[data-nav]").forEach((btn) => {
       btn.classList.toggle("is-active", btn.getAttribute("data-nav") === currentView);
@@ -88,22 +88,22 @@
     container.innerHTML = `
       <div class="page-head">
         <div>
-          <h1 class="page-title">今日学习闭环</h1>
-          <p class="page-sub">学新词 → 复习听写 → 今日词阅读 → 造句实战</p>
+          <h1 class="page-title">今日</h1>
+          <p class="page-sub">学词、复习、读短文、造句</p>
         </div>
-        <span class="tag tag-success">🔥 连续学习 ${EL.escapeHtml(profile.streakDays || 0)} 天</span>
+        <span class="tag tag-success">已连续学习 ${EL.escapeHtml(profile.streakDays || 0)} 天</span>
       </div>
 
       ${
         needsApi
           ? `<div class="banner banner-warn">
               <div>
-                <strong>接入你的 OpenAI 兼容 API 即可开始智能出词与造句批改</strong>
-                <div class="hint">密钥仅保存在你当前设备的本地浏览器中，不经过任何第三方中转。</div>
+                <strong>先配置接口即可生成新词和批改造句</strong>
+                <div class="hint">API Key 仅保存在当前浏览器本地。</div>
               </div>
               <div class="row">
-                ${!allWords.length ? `<button type="button" class="btn btn-sm btn-ghost" id="btn-dash-sample">载入离线示例体验</button>` : ""}
-                <button type="button" class="btn btn-sm btn-primary" id="btn-dash-go-api">去配置 API →</button>
+                ${!allWords.length ? `<button type="button" class="btn btn-sm btn-ghost" id="btn-dash-sample">载入示例</button>` : ""}
+                <button type="button" class="btn btn-sm btn-primary" id="btn-dash-go-api">去设置</button>
               </div>
             </div>`
           : ""
@@ -112,7 +112,7 @@
       <div class="grid-2" style="margin-bottom:14px;">
         <div class="card">
           <div class="row-between" style="margin-bottom:8px;">
-            <strong>📚 词汇动态难度</strong>
+            <strong>词汇等级</strong>
             <span class="cefr-badge">${EL.escapeHtml(vocabCefr.label)}</span>
           </div>
           <div class="progress-track" style="margin-bottom:6px;">
@@ -120,13 +120,13 @@
           </div>
           <div class="row-between hint">
             <span>能力值 ${vocabCefr.score}/100</span>
-            <span>词库 ${allWords.length} 词 · 待复习 ${dueWords.length} 词</span>
+            <span>已学 ${allWords.length} 词 · 待复习 ${dueWords.length} 词</span>
           </div>
         </div>
 
         <div class="card">
           <div class="row-between" style="margin-bottom:8px;">
-            <strong>💬 输出造句难度</strong>
+            <strong>表达等级</strong>
             <span class="cefr-badge cefr-badge-alt">${EL.escapeHtml(outCefr.label)}</span>
           </div>
           <div class="progress-track" style="margin-bottom:6px;">
@@ -134,54 +134,54 @@
           </div>
           <div class="row-between hint">
             <span>能力值 ${outCefr.score}/100</span>
-            <span>今日已学 ${todayWords.length} 词 · 累计造句 ${state.sentenceLogs.length} 次</span>
+            <span>今日新增 ${todayWords.length} 词 · 累计造句 ${state.sentenceLogs.length} 次</span>
           </div>
         </div>
       </div>
 
       <div class="grid-4" style="margin-bottom:14px;">
         <button type="button" class="action-card" data-dash-vocab="learn">
-          <span class="action-step">Step 1 · 输入</span>
-          <span class="action-title">✨ 学习今日新词</span>
-          <span class="action-desc">按场景与实时水平批量出词</span>
+          <span class="action-step">01</span>
+          <span class="action-title">学新词</span>
+          <span class="action-desc">按主题生成今日生词</span>
         </button>
         <button type="button" class="action-card" data-dash-vocab="review">
-          <span class="action-step">Step 2 · 巩固</span>
-          <span class="action-title">🧠 复习 (${dueWords.length}) & 听写</span>
-          <span class="action-desc">零 Token 间隔重复与拼写纠错</span>
+          <span class="action-step">02</span>
+          <span class="action-title">复习与听写</span>
+          <span class="action-desc">待复习 ${dueWords.length} 词</span>
         </button>
         <button type="button" class="action-card" data-dash-vocab="article">
-          <span class="action-step">Step 3 · 消化</span>
-          <span class="action-title">📰 生成今日短文</span>
-          <span class="action-desc">今日单词串成地道短文高亮阅读</span>
+          <span class="action-step">03</span>
+          <span class="action-title">读短文</span>
+          <span class="action-desc">用今天学的词生成阅读短文</span>
         </button>
         <button type="button" class="action-card" data-dash-nav="sentence">
-          <span class="action-step">Step 4 · 输出</span>
-          <span class="action-title">💬 造句实战</span>
-          <span class="action-desc">拒绝哑巴英语，AI 三档地道润色</span>
+          <span class="action-step">04</span>
+          <span class="action-title">造句练习</span>
+          <span class="action-desc">在真实语境里把词用出来</span>
         </button>
       </div>
 
       <div class="card">
         <div class="card-title">
-          <span>🧠 个人易错点与记忆画像</span>
-          <button type="button" class="btn btn-sm btn-ghost" data-dash-nav="settings">管理记忆</button>
+          <span>常错与笔记</span>
+          <button type="button" class="btn btn-sm btn-ghost" data-dash-nav="settings">管理</button>
         </div>
         <div class="grid-2">
           <div>
-            <div class="field-label" style="margin-bottom:6px;">高频薄弱标签</div>
+            <div class="field-label" style="margin-bottom:6px;">常错点</div>
             <div class="chip-list">
               ${
                 topWeak.length
                   ? topWeak
                       .map((t) => `<span class="tag tag-danger">${EL.escapeHtml(t.label)} (${EL.escapeHtml(t.count)})</span>`)
                       .join("")
-                  : `<span class="hint">暂无易错记录，练习后会自动沉淀。</span>`
+                  : `<span class="hint">练习后会自动汇总常错点。</span>`
               }
             </div>
           </div>
           <div>
-            <div class="field-label" style="margin-bottom:6px;">AI 私教长期备忘</div>
+            <div class="field-label" style="margin-bottom:6px;">学习备忘</div>
             ${
               notes.length
                 ? `<div class="stack" style="gap:4px;">
@@ -190,7 +190,7 @@
                       .map((n) => `<div class="hint">• ${EL.escapeHtml(n)}</div>`)
                       .join("")}
                   </div>`
-                : `<div class="hint">造句批改时会自动记录你的典型表达习惯。</div>`
+                : `<div class="hint">批改造句时会记录常见表达习惯。</div>`
             }
           </div>
         </div>
@@ -199,7 +199,7 @@
       ${
         !allWords.length && !needsApi
           ? `<div style="text-align:center;margin-top:14px;">
-              <button type="button" class="btn btn-sm btn-ghost" id="btn-dash-sample">想先离线体验？点击加载 6 个高频示例词</button>
+              <button type="button" class="btn btn-sm btn-ghost" id="btn-dash-sample">载入 6 个示例词先试用</button>
             </div>`
           : ""
       }
@@ -226,7 +226,7 @@
       sampleBtn.addEventListener("click", async () => {
         const n = await EL.Store.loadSampleData();
         updateChrome();
-        toast(`已加载 ${n} 个示例词与 1 篇示例短文，现在即可体验复习/听写/阅读/造句！`, "success");
+        toast(`已载入 ${n} 个示例词和 1 篇短文`, "success");
         renderDashboard(container);
       });
     }
@@ -244,16 +244,16 @@
     container.innerHTML = `
       <div class="page-head">
         <div>
-          <h1 class="page-title">记忆与设置</h1>
-          <p class="page-sub">API 接口、英/美发音偏好、易错点记忆管理、本地导入导出</p>
+          <h1 class="page-title">设置</h1>
+          <p class="page-sub">接口、发音、错题笔记与数据备份</p>
         </div>
       </div>
 
       <div class="card">
-        <div class="card-title"><span>🔌 OpenAI 兼容 API 配置</span></div>
+        <div class="card-title"><span>接口设置</span></div>
         <div class="stack">
           <div class="field">
-            <span class="field-label">快捷预设（点击自动填入端点与推荐模型）</span>
+            <span class="field-label">常用预设</span>
             <div class="chip-list">
               ${EL.LLM.API_PRESETS.map(
                 (pr) => `<button type="button" class="chip" data-preset="${EL.escapeHtml(pr.id)}" title="${EL.escapeHtml(pr.note)}">${EL.escapeHtml(pr.name)}</button>`
@@ -267,17 +267,17 @@
               <input id="set-baseurl" class="input" type="url" value="${EL.escapeHtml(s.apiBaseUrl)}" placeholder="https://api.openai.com/v1" />
             </div>
             <div class="field">
-              <label class="field-label" for="set-model">模型名称 (Model)</label>
+              <label class="field-label" for="set-model">模型名称</label>
               <input id="set-model" class="input" type="text" value="${EL.escapeHtml(s.model)}" placeholder="gpt-4o-mini" />
             </div>
           </div>
 
           <div class="code-preview" id="resolved-endpoint-preview">
-            实际请求端点：${EL.escapeHtml(EL.LLM.resolveEndpoint(s.apiBaseUrl))}
+            请求地址：${EL.escapeHtml(EL.LLM.resolveEndpoint(s.apiBaseUrl))}
           </div>
 
           <div class="field">
-            <label class="field-label" for="set-apikey">API Key（仅存本机浏览器）</label>
+            <label class="field-label" for="set-apikey">API Key（仅保存在当前浏览器）</label>
             <div class="row">
               <input id="set-apikey" class="input" type="${showApiKey ? "text" : "password"}" value="${EL.escapeHtml(s.apiKey)}" placeholder="sk-..." style="flex:1;" />
               <button type="button" class="btn btn-ghost" id="btn-toggle-key">${showApiKey ? "隐藏" : "显示"}</button>
@@ -285,9 +285,9 @@
           </div>
 
           <div class="row-between">
-            <button type="button" class="btn btn-primary" id="btn-save-api">保存接口配置</button>
+            <button type="button" class="btn btn-primary" id="btn-save-api">保存配置</button>
             <button type="button" class="btn btn-soft" id="btn-test-api" ${isTestingApi ? "disabled" : ""}>
-              ${isTestingApi ? '<span class="spinner"></span> 测试连接中...' : "🧪 测试连通性"}
+              ${isTestingApi ? '<span class="spinner"></span> 测试中...' : "测试连接"}
             </button>
           </div>
           ${apiTestMessage ? `<div class="hint">${EL.escapeHtml(apiTestMessage)}</div>` : ""}
@@ -295,52 +295,52 @@
       </div>
 
       <div class="card">
-        <div class="card-title"><span>🔊 英式 / 美式发音设置</span></div>
+        <div class="card-title"><span>发音设置</span></div>
         <div class="stack">
           <div class="row-between">
-            <span>默认发音口音</span>
+            <span>默认口音</span>
             <div class="chip-list">
-              <button type="button" class="chip ${s.accent === "en-US" ? "is-selected" : ""}" data-set-accent="en-US">🇺🇸 美式英语 (US)</button>
-              <button type="button" class="chip ${s.accent === "en-GB" ? "is-selected" : ""}" data-set-accent="en-GB">🇬🇧 英式英语 (UK)</button>
+              <button type="button" class="chip ${s.accent === "en-US" ? "is-selected" : ""}" data-set-accent="en-US">美音 US</button>
+              <button type="button" class="chip ${s.accent === "en-GB" ? "is-selected" : ""}" data-set-accent="en-GB">英音 UK</button>
             </div>
           </div>
 
           <div class="row-between">
-            <span>朗读语速：<strong id="rate-val">${Number(s.speechRate || 1).toFixed(1)}x</strong></span>
+            <span>语速：<strong id="rate-val">${Number(s.speechRate || 1).toFixed(1)}x</strong></span>
             <input id="set-rate" type="range" min="0.7" max="1.2" step="0.1" value="${Number(s.speechRate || 1)}" style="width:200px;" />
           </div>
 
           <div class="row">
-            <button type="button" class="btn btn-sm btn-ghost" id="btn-test-us">🔊 试听美音 (schedule)</button>
-            <button type="button" class="btn btn-sm btn-ghost" id="btn-test-uk">🔊 试听英音 (schedule)</button>
+            <button type="button" class="btn btn-sm btn-ghost" id="btn-test-us">试听美音 (schedule)</button>
+            <button type="button" class="btn btn-sm btn-ghost" id="btn-test-uk">试听英音 (schedule)</button>
           </div>
 
           <div class="hint">
-            整句 TTS 声线诊断：美音 [${EL.escapeHtml(diag.usVoice)}] · 英音 [${EL.escapeHtml(diag.gbVoice)}]
+            系统朗读语音：美音 [${EL.escapeHtml(diag.usVoice)}] · 英音 [${EL.escapeHtml(diag.gbVoice)}]
           </div>
         </div>
       </div>
 
       <div class="card">
         <div class="card-title">
-          <span>🧠 个人能力校准与易错记忆管理</span>
+          <span>水平与笔记</span>
           <span class="cefr-badge">当前 ${EL.escapeHtml(vocabCefr.level)}</span>
         </div>
         <div class="stack">
           <div class="row-between">
-            <span class="hint">觉得起始难度偏低或偏高？可手动校准基础 CEFR 起点：</span>
+            <span class="hint">手动调整当前难度起点</span>
             <div class="row">
               <select id="set-cefr-seed" class="select" style="width:auto;min-height:36px;">
                 ${["A1", "A2", "B1", "B2", "C1"]
                   .map((lv) => `<option value="${lv}" ${vocabCefr.level === lv ? "selected" : ""}>${lv}</option>`)
                   .join("")}
               </select>
-              <button type="button" class="btn btn-sm btn-ghost" id="btn-apply-cefr">校准起点</button>
+              <button type="button" class="btn btn-sm btn-ghost" id="btn-apply-cefr">应用</button>
             </div>
           </div>
 
           <div>
-            <div class="field-label" style="margin-bottom:6px;">易错点标签（点击 × 可清理已克服的弱项）</div>
+            <div class="field-label" style="margin-bottom:6px;">常错点（点 × 移除）</div>
             <div class="chip-list">
               ${
                 weakEntries.length
@@ -349,13 +349,13 @@
                         ([k, v]) => `<span class="tag tag-danger">${EL.escapeHtml(v.label || k)} (${EL.escapeHtml(v.count)}) <button type="button" style="border:0;background:none;padding:0 2px;font-weight:800;" data-del-weak="${EL.escapeHtml(k)}">×</button></span>`
                       )
                       .join("")
-                  : `<span class="hint">暂无易错标签</span>`
+                  : `<span class="hint">暂无常错点</span>`
               }
             </div>
           </div>
 
           <div>
-            <div class="field-label" style="margin-bottom:6px;">AI 私教长期记忆备忘（最多 8 条，每次出题自动携带）</div>
+            <div class="field-label" style="margin-bottom:6px;">学习备忘（最多 8 条，出题时自动参考）</div>
             <div class="stack" style="gap:6px;">
               ${(p.memoryNotes || [])
                 .map(
@@ -366,8 +366,8 @@
                 )
                 .join("")}
               <div class="row">
-                <input id="new-note-input" class="input" type="text" placeholder="手动记一条注意事项，如：少用 very，多用 really/pretty..." style="flex:1;" />
-                <button type="button" class="btn btn-sm btn-soft" id="btn-add-note">添加记忆</button>
+                <input id="new-note-input" class="input" type="text" placeholder="记一条自己的注意点，如：少用 very，多用 really/pretty" style="flex:1;" />
+                <button type="button" class="btn btn-sm btn-soft" id="btn-add-note">添加</button>
               </div>
             </div>
           </div>
@@ -375,20 +375,20 @@
       </div>
 
       <div class="card">
-        <div class="card-title"><span>💾 本地备份 & 多端迁移（Phase 3 云同步预留）</span></div>
+        <div class="card-title"><span>数据备份</span></div>
         <div class="stack">
           <label class="row" style="font-size:13px;">
             <input type="checkbox" id="chk-export-key" />
-            <span>导出 JSON 时包含 API Key（默认不勾选，分享或备份更安全）</span>
+            <span>导出时包含 API Key（默认不包含）</span>
           </label>
           <div class="row">
-            <button type="button" class="btn btn-primary" id="btn-export-json">⬇ 导出学习数据 (.json)</button>
-            <label class="btn btn-ghost" for="file-import-json" style="margin:0;">⬆ 导入并合并数据</label>
+            <button type="button" class="btn btn-primary" id="btn-export-json">导出 JSON</button>
+            <label class="btn btn-ghost" for="file-import-json" style="margin:0;">导入并合并</label>
             <input id="file-import-json" type="file" accept=".json,application/json" hidden />
-            <button type="button" class="btn btn-danger" id="btn-clear-data">清空本地数据</button>
+            <button type="button" class="btn btn-danger" id="btn-clear-data">清空数据</button>
           </div>
           <div class="hint">
-            当前采用本地优先存储（IndexedDB + 自动回退）与时间戳合并机制；Phase 3 将直接接入免费的 GitHub Gist 跨端自动云同步。
+            数据保存在本机浏览器中，可通过 JSON 文件导出备份或迁移到其他设备。
           </div>
         </div>
       </div>
@@ -410,16 +410,16 @@
         container.querySelector("#set-baseurl").value = preset.baseUrl;
         container.querySelector("#set-model").value = preset.model;
         container.querySelector("#resolved-endpoint-preview").textContent =
-          "实际请求端点：" + EL.LLM.resolveEndpoint(preset.baseUrl);
+          "请求地址：" + EL.LLM.resolveEndpoint(preset.baseUrl);
         await saveApiFormToStore();
-        toast(`已应用并保存 ${preset.name} 预设，填写 API Key 后即可使用`, "success");
+        toast(`已填入 ${preset.name} 预设，填写 API Key 后即可使用`, "success");
       });
     });
 
     const baseInput = container.querySelector("#set-baseurl");
     baseInput.addEventListener("input", () => {
       container.querySelector("#resolved-endpoint-preview").textContent =
-        "实际请求端点：" + EL.LLM.resolveEndpoint(baseInput.value);
+        "请求地址：" + EL.LLM.resolveEndpoint(baseInput.value);
     });
 
     container.querySelector("#btn-toggle-key").addEventListener("click", async () => {
@@ -430,7 +430,7 @@
 
     container.querySelector("#btn-save-api").addEventListener("click", async () => {
       await saveApiFormToStore();
-      toast("API 接口配置已保存到本地", "success");
+      toast("接口配置已保存", "success");
     });
 
     container.querySelector("#btn-test-api").addEventListener("click", async () => {
@@ -441,11 +441,11 @@
       try {
         const res = await EL.LLM.testConnection();
         if (!res || !res.ok) throw new Error("模型返回格式未通过连通性校验");
-        apiTestMessage = `✅ 连接成功！模型：${res.model} · 延迟：${res.latencyMs} ms`;
-        toast("API 连接测试成功！", "success");
+        apiTestMessage = `连接正常 · ${res.model} · ${res.latencyMs} ms`;
+        toast("连接成功", "success");
       } catch (err) {
-        apiTestMessage = `❌ 测试失败：${err.message}`;
-        toast("API 连接失败，请检查配置", "danger");
+        apiTestMessage = `连接失败：${err.message}`;
+        toast("连接失败，请检查配置", "danger");
       } finally {
         isTestingApi = false;
         renderSettings(container);
@@ -479,7 +479,7 @@
       prof.outputScore = seed;
       await EL.Store.save();
       updateChrome();
-      toast(`已将当前起点校准为 ${lv}`, "success");
+      toast(`已将起点设为 ${lv}`, "success");
       renderSettings(container);
     });
 
@@ -511,10 +511,10 @@
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `lexiflow-backup-${EL.todayStr()}.json`;
+      a.download = `wordnote-backup-${EL.todayStr()}.json`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-      toast("备份文件已导出", "success");
+      toast("已导出备份文件", "success");
     });
 
     container.querySelector("#file-import-json").addEventListener("change", (e) => {
@@ -526,7 +526,7 @@
         try {
           const info = await EL.Store.importJSON(String(reader.result || ""), "merge");
           updateChrome();
-          toast(`导入并合并成功！当前词库共 ${info.wordCount} 词`, "success");
+          toast(`已导入，词库共 ${info.wordCount} 词`, "success");
           renderSettings(container);
         } catch (err) {
           toast(err.message || "导入失败", "danger");
@@ -538,7 +538,7 @@
     });
 
     container.querySelector("#btn-clear-data").addEventListener("click", async () => {
-      if (!window.confirm("确定要清空本地所有单词、短文、造句记录与记忆吗？建议先导出备份。")) return;
+      if (!window.confirm("确定清空所有单词、短文、造句记录和备忘吗？建议先导出备份。")) return;
       await EL.Store.clearAll();
       updateChrome();
       toast("已清空本地数据", "success");
@@ -583,7 +583,7 @@
       const next = cur === "en-GB" ? "en-US" : "en-GB";
       await EL.Store.updateSettings({ accent: next });
       updateChrome();
-      toast(`已切换默认发音为：${next === "en-GB" ? "英式英语 (UK)" : "美式英语 (US)"}`, "success");
+      toast(`已切换为${next === "en-GB" ? "英音 UK" : "美音 US"}`, "success");
     };
 
     const toggleTheme = async () => {
