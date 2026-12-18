@@ -7,16 +7,16 @@
 
 ## 一、当前总览
 
-- **当前所处阶段**：`Phase 1 (MVP) v1.0.1 内部打磨完成` — **待监督/审计窗口复审 / 真机体验**
+- **当前所处阶段**：`Phase 1 (MVP) v1.0.2 文案去 AI 化与极简 SVG 图标完成` — **待监督/审计窗口复审 / 真机体验**
 - **下一阶段目标**：`Phase 2` — 实用语法模块（`EL.Grammar`）+ 词/语法双目标造句 + 网页语音输入 + 阅读理解题（**待审计复审通过及用户拍板启动**）
 - **版本与回滚基线**：
-  - 已在根目录初始化 Git 仓库（分支 `main`），基线包含 `f4e9ed9`（初版与阻断修复）、`8630216`（边界加固）、`2db2ccc`（阻断交接）、`4b48006`（v1.0.1 内部打磨）及本交接留档提交。
-  - 最新可回滚基线标签：`baseline-phase1-polish`（上一里程碑标签：`baseline-phase1-audit-fix1`）。
+  - 已在根目录初始化 Git 仓库（分支 `main`），基线包含 `f4e9ed9`、`8630216`、`2db2ccc`、`4b48006`、`fe9a97f`、`41b9d29`（v1.0.2 文案与图标升级）及本交接留档提交。
+  - 最新可回滚基线标签：`baseline-phase1-copy`（历史里程碑：`baseline-phase1-audit-fix1`、`baseline-phase1-polish`）。
   - 随时可执行以下命令回滚或比对差异：
     ```powershell
-    git log --oneline -n 6
-    git diff 2db2ccc..HEAD --stat
-    git checkout baseline-phase1-polish
+    git log --oneline -n 8
+    git diff fe9a97f..HEAD --stat
+    git checkout baseline-phase1-copy
     ```
 
 ---
@@ -199,4 +199,38 @@
 - **双视口浏览器实测（`1280×800` 桌面端 + `390×844` 手机端，`http://127.0.0.1:8765/index.html`）**：
   - 全程 **0 console error / 0 page error**；
   - 实测通过：造句页清空所有目标词保持自由模式、设置页未保存 API Key 切明文不丢失、听写「易错词」空池诚实提示、短文弹窗按 `Escape` 关闭、学新词 `dailyNewGoal` 刷新持久化、手机 `390×844` 全模块横向滚动差值为 `0`。
+
+---
+
+## 七、阶段交接记录：Phase 1 v1.0.2 文案去 AI 化与极简图标升级（2026-12-19 · 模型：Gemini 4 Neon）
+
+### [规则 3 · 范围锁定]
+- **本次允许修改的文件白名单**：
+  - `manifest.json`、`index.html`、`css/style.css`、`js/app.js`、`js/modules/vocab.js`、`js/modules/sentence.js`、`js/llm.js`、`HANDOFF.md`
+- **实际修改文件（均在白名单内）**：
+  - 实现提交 `41b9d29`：`manifest.json`、`index.html`、`css/style.css`、`js/app.js`、`js/llm.js`、`js/modules/sentence.js`、`js/modules/vocab.js`
+  - 留档提交：`HANDOFF.md`
+- **未触碰文件**：`DESIGN_AND_TECH_SPEC.md`、`AGENTS.md`、`js/store.js`、`js/adaptive.js`、`js/speech.js`；零功能变更、零公开 API / Schema / DOM ID 变更。
+
+### [规则 5 · 交接状态与基线]
+- **可回滚基线**：分支 `main`，提交 `41b9d29` + 本交接留档提交，标签 `baseline-phase1-copy`。
+- **已完成项**：
+  1. **品牌与导航轻量化**：`manifest.json`、`index.html` 与 `js/app.js` 更名为 `WordNote · 英语笔记`（图标 `WN`）；侧边栏与手机底栏替换为统一 1.8px 线框内联 SVG，移除所有 `🏠 📚 💬 ⚙️ 🌓` 等 Emoji。
+  2. **全站文案去 AI 化**：全面清理 `js/app.js`、`js/modules/vocab.js`、`js/modules/sentence.js` 中的装饰 Emoji、研发黑话（`闭环` / `零 Token` / `易错画像` / `哑巴英语` / `Phase 3`）及感叹号说教语；全部音频播放按钮替换为统一内联扬声器 SVG（`ICON_SPEAKER`）。
+  3. **Prompt 反套话优化**：精简 `js/llm.js` 预设说明，明确要求短文避开通用 AI 作文腔（`fast-paced world` 等），批改点评直白切重点、不客套不用翻译腔。
+- **未完成项**：Phase 2 / Phase 3 功能按路线图暂未开启。
+- **已知风险 / 阻断项**：无代码阻断项；远端真实大模型输出仍需填入真实 API Key 后在线实测。
+
+### [规则 7 · 验收留证]
+- **静态语法与残留扫描**：
+  - `node --check` 全部 7 个 JS 文件 → `SYNTAX_OK`；
+  - 文案/Emoji 扫描（`Select-String -CaseSensitive` 检查 `闭环|零 Token|哑巴英语|Phase 3|AI 私教|LexiFlow|Native Casual|Polished` 及全部界面 Emoji）→ `CLEAN_COPY_AND_NO_EMOJI`。
+- **回归与契约一致性校验（Node VM）**：
+  - `verify_blockers.js` → `ALL_BLOCKER_REGRESSION_ASSERTIONS_PASSED`
+  - `verify_unit.js` → `ALL_UNIT_ASSERTIONS_PASSED`
+  - `verify_contracts.js` → `CONTRACT_AND_SPEC_CROSSCHECK_PASSED`
+- **双视口浏览器实测（`1280×800` 桌面端 + `390×844` 手机端，`http://127.0.0.1:8765/index.html`）**：
+  - 全程 **0 console error / 0 page error**；
+  - 确认 `WN / WordNote / 英语学习笔记` 与 4 个线框导航 SVG、音频图标 SVG 正常渲染，`🔊` 等装饰 Emoji 计数为 0；
+  - 确认手机 `390×844` 下 7 个页面/子页视图横向滚动差值均为 `0`。
 
