@@ -1,0 +1,260 @@
+# LexiFlow · 设计方案与技术规范（Single Source of Truth）
+
+> **规范版本**：`v1.0.0`（对应 `schemaVersion: 1`，Phase 1 MVP 已验收基线）  
+> **生效日期**：2026-12-18  
+> **配套文件**：[AGENTS.md](./AGENTS.md)（常驻规则与双窗口协作规范） · [HANDOFF.md](./HANDOFF.md)（阶段状态、基线与交接尾注）
+
+---
+
+## 1. 单一事实源声明
+
+1. 本文件与 [AGENTS.md](./AGENTS.md)、[HANDOFF.md](./HANDOFF.md) 共同构成仓库的**唯一事实源（Single Source of Truth, SSOT）**。
+2. 任何口头约定、聊天记录中的临时想法，只要未同步写入本规范并完成契约登记，一律视为无效，开发窗口不得按未落盘的约定改动代码。
+3. 当本规范与现有代码发生冲突时，**不得擅自静默修改契约去迎合局部改动**；必须列为阻断项上报审计窗口与用户裁决。
+
+---
+
+## 2. 产品定位与分阶段路线图
+
+### 2.1 核心学习闭环
+
+打造一款**手机与电脑通用、零死板题库、完全由用户自带 OpenAI 兼容 API 驱动**的个性化英语学习工具，形成以下四步闭环：
+
+```text
+输入（AI定制新词 + Phase 2 实用语法）
+  → 语境消化（今日单词生成可点击高亮短文）
+  → 主动输出（真实生活/职场微场景造句 + AI三档润色）
+  → 记忆沉淀（CEFR 连续难度分 + SM-2 间隔重复 + 易错点画像）
+```
+
+### 2.2 分阶段演进规划
+
+| 阶段 | 状态 | 核心交付范围 | 关键边界 |
+| :--- | :--- | :--- | :--- |
+| **Phase 1 (MVP)** | **已完成并冻结基线** | 响应式跨端外壳、IndexedDB/localStorage 存储与 JSON 备份、动态难度引擎与双层易错记忆、UK/US 双引擎发音、OpenAI 兼容客户端、**单词模块全功能**（学新词/复习/听写/今日短文/词库）、**造句实战核心版**（联动今日词） | 不含语法模块、云端自动同步与 Service Worker 离线脚本缓存 |
+| **Phase 2** | **待启动** | **实用语法模块**（`js/modules/grammar.js` -> `EL.Grammar`：20+ 高频实用语法地图 + AI 场景讲义/中式对比/模板/微测验 + 一键带入造句）、词+语法双目标造句、网页 `SpeechRecognition` 语音输入、短文阅读理解题 | 新增 `grammarProgress` 必须向后兼容 `schemaVersion: 1`；不得修改既有 Phase 1 单词/造句公开签名 |
+| **Phase 3** | **规划中** | 零成本跨端云同步（以 GitHub Gist 实现 `EL.Store.SyncAdapter` 替换）、Service Worker 离线复习/听写缓存、能力成长可视化看板 | 云同步必须复用条目 `updatedAt` Last-Write-Wins 合并机制 |
+
+---
+
+## 3. 技术架构与工程红线
+
+### 3.1 技术选型与文件布局
+
+采用**零构建纯静态前端（HTML5 + 现代 CSS3 + 原生 JS）**，禁止引入打包工具（Webpack/Vite）或 React/Vue 等前端框架（除非先修改本规范并获审批）。
+
+```text
+d:\App\english study\
+├── DESIGN_AND_TECH_SPEC.md   # 本文件：唯一设计方案与技术规范（SSOT）
+├── AGENTS.md                 # 常驻多模型规则与双窗口（开发/审计）协作规范
+├── HANDOFF.md                # 阶段状态账本、基线记录与标准交接尾注
+├── index.html                # 单页外壳、响应式导航与全局弹窗/Toast 容器
+├── manifest.json             # PWA 清单配置
+├── css/
+│   └── style.css             # Mobile-First 响应式样式系统（light/dark 主题）
+└── js/
+    ├── store.js              # 存储、脱敏导出/合并导入、通用工具 EL.escapeHtml / EL.todayStr
+    ├── adaptive.js           # CEFR 难度分、SM-2 复习调度、LCS 拼写 Diff、画像压缩
+    ├── speech.js             # 双引擎英/美发音（词典音轨 + Web Speech 分段降级）
+    ├── llm.js                # OpenAI 兼容请求、JSON 提取与修复、5 个业务 Prompt
+    ├── modules/
+    │   ├── vocab.js          # 单词模块（learn / review / dictation / article / wordbook）
+    │   └── sentence.js       # 造句实战模块（free / dialogue + 三档润色批改）
+    └── app.js                # 路由、今日闭环看板、设置页与主题/口音切换
+```
+
+### 3.2 脚本加载机制与顺序（冻结契约）
+
+- 严格使用经典 `<script defer>` 与全局唯一命名空间 `window.EL = window.EL || {}`。
+- **禁止**使用 `<script type="module">`，以确保 Windows 下直接双击打开 `file://.../index.html` 与 HTTPS 静态托管双环境均无 CORS 模块加载报错。
+- `index.html` 脚本加载顺序必须严格保持如下（前置依赖不得颠倒）：
+  1. `./js/store.js`
+  2. `./js/adaptive.js`
+  3. `./js/speech.js`
+  4. `./js/llm.js`
+  5. `./js/modules/vocab.js`
+  6. `./js/modules/sentence.js`
+  7. *(Phase 2 预留插入位，必须在 `app.js` 之前)* `./js/modules/grammar.js`
+  8. `./js/app.js`
+
+### 3.3 安全、跨端与省 Token 工程红线
+
+1. **XSS 防护**：任何用户输入、词库字段及 LLM 返回文本插入 `innerHTML` 前，**必须**经由 `EL.escapeHtml()` 转义；短文高亮必须先逐段转义原文再包裹 `<button type="button" class="target-word-hl">`。
+2. **本地日期规范**：任何涉及「今日」的日期键 `YYYY-MM-DD` **必须**调用 `EL.todayStr()`（使用本地 `Date` 的年/月/日），**严禁**使用 `new Date().toISOString().slice(0, 10)`（UTC 跨日错乱）。
+3. **移动端听写防作弊**：听写输入框 `#dict-input` 必须保留 `autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"`。
+4. **Chrome TTS 15 秒防截断**：整句与长短文朗读必须经 `EL.Speech.speakText()` 按句号/长度（`<=180` 字符）分段串行播放，并通过单调递增 `sessionId` 防止异步音频竞态。
+5. **推理模型与第三方代理兼容**：`EL.LLM.extractJSON()` 必须先剥离 `<think>[\s\S]*?<\/think>` 标签并修复尾随逗号；请求体保持标准 `{ model, messages, temperature, max_tokens }`，不强制附加部分代理不支持的 `response_format`。
+6. **省 Token 画像预算**：`EL.Adaptive.buildLearnerContext()` 注入给 LLM 的学习者画像（CEFR 分、口音、Top 5 易错标签、最近 5 条记忆备忘，及可选最多 80 个已学排除词）须保持紧凑，不发送全量历史日志。
+7. **API Key 隐私**：密钥仅保存在本机浏览器；`EL.Store.exportJSON(false)` 默认清空 `settings.apiKey`。
+
+---
+
+## 4. 冻结契约清单（Frozen Contracts）
+
+> **契约冻结规则**：未经更新本节并登记至第 6 节变更表，任何模型均不得更改下列存储键名、Schema 字段名、方法签名、DOM ID 或样式契约。
+
+### 4.1 存储介质与键名契约 (`js/store.js`)
+
+| 常量/标识 | 冻结值 | 说明 |
+| :--- | :--- | :--- |
+| `DB_NAME` | `"english_learner_db"` | IndexedDB 数据库名称 |
+| `DB_VERSION` | `1` | IndexedDB 版本 |
+| `STORE_NAME` | `"kv"` | IndexedDB ObjectStore 名称 |
+| `STATE_KEY` | `"app_state"` | 主状态键名 |
+| `LS_FALLBACK_KEY` | `"english_learner_state_v1"` | IndexedDB 不可用时的 `localStorage` 回退键名 |
+
+### 4.2 状态树 Schema v1（精确字段定义）
+
+```json
+{
+  "schemaVersion": 1,
+  "settings": {
+    "apiBaseUrl": "https://api.openai.com/v1",
+    "apiKey": "",
+    "model": "gpt-4o-mini",
+    "accent": "en-US",
+    "speechRate": 1.0,
+    "dailyNewGoal": 6,
+    "theme": "light",
+    "sync": {
+      "provider": "none",
+      "gistId": "",
+      "lastSyncAt": 0
+    }
+  },
+  "profile": {
+    "vocabScore": 28,
+    "grammarScore": 28,
+    "outputScore": 25,
+    "vocabStreak": 0,
+    "vocabWrongStreak": 0,
+    "streakDays": 0,
+    "lastStudyDate": "",
+    "todayLearnedCount": 0,
+    "todayDate": "YYYY-MM-DD",
+    "weakTags": {
+      "<tagKey>": {
+        "label": "中文易错标签",
+        "count": 1,
+        "examples": ["example -> fixed"],
+        "lastSeenAt": 1700000000000
+      }
+    },
+    "memoryNotes": ["最多保留8条简短备忘，每条<=120字符"]
+  },
+  "words": {
+    "<lowercase_key>": {
+      "key": "lowercase_key",
+      "word": "OriginalTerm",
+      "ukIpa": "/.../",
+      "usIpa": "/.../",
+      "pos": "v.",
+      "meaning": "中文释义",
+      "collocations": ["collocation 1"],
+      "example": "English example sentence.",
+      "exampleZh": "中文例句翻译",
+      "tip": "助记提示",
+      "cefr": "B1",
+      "topic": "职场沟通",
+      "status": "learning",
+      "learnedDate": "YYYY-MM-DD",
+      "srs": { "reps": 0, "interval": 0, "ease": 2.5, "nextReviewAt": 1700000000000 },
+      "stats": { "correct": 0, "wrong": 0, "dictationWrong": 0, "usedInSentence": 0, "lastWrongDate": "" },
+      "updatedAt": 1700000000000
+    }
+  },
+  "articles": [
+    {
+      "id": "art_<ts>_<rand>",
+      "title": "Article Title",
+      "style": "趣味故事",
+      "targetWords": ["word1", "word2"],
+      "content": "English body...",
+      "translation": "中文译文...",
+      "date": "YYYY-MM-DD",
+      "createdAt": 1700000000000,
+      "updatedAt": 1700000000000
+    }
+  ],
+  "sentenceLogs": [
+    {
+      "id": "sent_<ts>_<rand>",
+      "mode": "free",
+      "scenarioTitle": "情景标题",
+      "targetWords": ["word1"],
+      "userInput": "Learner sentence.",
+      "score": 82,
+      "casual": "Native casual rewrite.",
+      "createdAt": 1700000000000,
+      "updatedAt": 1700000000000
+    }
+  ]
+}
+```
+
+**上限与兼容性约束**：
+- `weakTags[k].examples` 上限 5 条；`profile.memoryNotes` 上限 8 条；`articles` 上限 40 篇；`sentenceLogs` 上限 80 条。
+- `words[k].status` 仅允许 `"learning"` 或 `"mastered"`；`sentenceLogs[].mode` 仅允许 `"free"` 或 `"dialogue"`。
+- Phase 2 新增字段（如 `grammarProgress`）必须通过 `normalizeState()` 向后兼容缺省初始化，不得修改或删除以上任何既有键名。
+
+### 4.3 模块公开 API 签名契约
+
+| 命名空间 | 冻结公开符号与签名 |
+| :--- | :--- |
+| **全局工具** | `EL.escapeHtml(str)` · `EL.todayStr(d)` |
+| **`EL.Store`** | `init()` · `getState()` · `save()` · `updateSettings(partial)` · `upsertWord(wordObj, opts)` · `getWord(key)` · `deleteWord(key)` · `getAllWords()` · `getTodayWords()` · `getDueWords()` · `getWeakWords(limit)` · `addArticle(article)` · `deleteArticle(id)` · `addSentenceLog(log)` · `recordStudyActivity(shouldSave)` · `exportJSON(includeApiKey)` · `importJSON(rawStr, mode)` · `clearAll()` · `loadSampleData()` · `SyncAdapter: { provider, push(), pull() }` |
+| **`EL.Adaptive`** | `scoreToCEFR(score)` · `cefrToSeedScore(level)` · `recordVocabResult(wordKey, outcome, opts)` · `recordSentenceResult(feedback, targetWords)` · `addWeakTag(key, label, example, skipSave)` · `removeWeakTag(key)` · `addMemoryNote(note, skipSave)` · `removeMemoryNote(index)` · `getTopWeakTags(limit)` · `computeSpellingDiff(typed, expected)` · `buildLearnerContext(opts)` |
+| **`EL.Speech`** | `stop()` · `isSpeaking()` · `speakWord(word, accentOverride, onEnd)` · `speakText(text, accentOverride, onEnd)` · `getVoiceDiagnostics()` |
+| **`EL.LLM`** | `API_PRESETS` · `resolveEndpoint(baseUrl)` · `extractJSON(rawText)` · `chatJSON({ systemPrompt, userPrompt, temperature, maxTokens, overrideConfig })` · `testConnection(overrideConfig)` · `generateWords({ topic, count })` · `generateContextQuiz({ wordObj })` · `generateArticle({ targetWords, style })` · `generateScenario({ targetWords, mode })` · `evaluateSentence({ userInput, targetWords, scenario, mode })` |
+| **`EL.Vocab`** | `render(container, initialSubTab)` · `openSubTab(tab)` · `onLeave()` |
+| **`EL.Sentence`** | `render(container)` · `launchWithWords(wordKeys)` |
+| **`EL.App`** | `navigate(view)` · `updateChrome()` · `toast(message, type)` · `openModal(html)` · `closeModal()` |
+
+**CEFR 分段映射契约 (`EL.Adaptive.scoreToCEFR`)**：
+`0–18: A1` · `19–36: A2` · `37–55: B1` · `56–74: B2` · `75–90: C1` · `91–100: C2`。
+
+### 4.4 LLM 返回 JSON Schema 与错误契约
+
+1. `generateWords` -> `{ words: [{ word, ukIpa, usIpa, pos, meaning, collocations, example, exampleZh, tip, cefr }] }`
+2. `generateContextQuiz` -> `{ sentenceWithBlank, options, answer, explanationZh }`
+3. `generateArticle` -> `{ title, content, translation }`
+4. `generateScenario` -> `{ title, promptZh, partnerLine, hintZh }`
+5. `evaluateSentence` -> `{ score, clarity, naturalness, usedTargetWords, corrections: [{ original, fixed, reason, tag, tagLabel }], tiers: { minimal, casual, polished }, nativeTip, memoryNote }`
+
+**错误分类契约**：
+- 缺非本地 API Key 抛出带 `err.code = "CONFIG_MISSING"` 的错误；
+- 浏览器网络/CORS 拦截抛出带 `err.code = "CORS_OR_NETWORK"` 的错误；
+- HTTP `401/403`、`404`、`429` 必须抛出清晰可读的中文错误提示，**严禁静默吞错或返回假数据**。
+
+### 4.5 DOM 挂载点、路由枚举与样式契约
+
+- **核心容器 ID**：`#sidebar`, `#topbar`, `#topbar-title`, `#main-content`, `#view-root`, `#bottom-nav`, `#modal-root`, `#toast-root`
+- **状态同步元素 ID**：`#sb-vocab-cefr`, `#sb-output-cefr`, `#sb-accent-btn`, `#sb-accent-label`, `#sb-theme-btn`, `#tb-accent-btn`, `#tb-accent-label`, `#tb-theme-btn`
+- **路由视图枚举 (`[data-nav]`)**：`"dashboard" | "vocab" | "sentence" | "settings"`（Phase 2 引入 `"grammar"` 时须同步更新本节与双端导航）
+- **单词子页枚举 (`[data-subtab]`)**：`"learn" | "review" | "dictation" | "article" | "wordbook"`
+- **关键交互样式类**：`.diff-ok`, `.diff-del`, `.diff-ins`, `.target-word-hl`, `.modal-card`（`EL.App.openModal` 必须带 `role="dialog" aria-modal="true"`），主题属性 `[data-theme="light" | "dark"]`。
+
+---
+
+## 5. 统一验收标准与校验命令清单
+
+每次提交交接前，**必须**实际执行并留存以下校验结果（禁止口头声称通过）：
+
+1. **JS 全量语法校验（Windows PowerShell）**：
+   ```powershell
+   Get-ChildItem -Recurse -Filter *.js "d:\App\english study\js" | ForEach-Object { node --check $_.FullName; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
+   ```
+2. **核心算法与契约断言（Node VM）**：
+   - 验证 `scoreToCEFR` 全边界值、`recordVocabResult` SM-2 与得分上下限、`computeSpellingDiff` 差异标红与 XSS 转义、`resolveEndpoint`、`extractJSON`（含 `<think>` 剥离与尾逗号修复）、`exportJSON(false)` 脱敏与 `importJSON("merge")` Last-Write-Wins 合并。
+3. **跨端浏览器实测红线**：
+   - 桌面视口 `1280×800` 与手机视口 `390×844` 均**零 console error / page error**；
+   - 手机视口 `390px` 下**无横向滚动条/溢出**；
+   - 关键弹窗具备 `role="dialog"` 且搜索输入保持焦点不断裂。
+
+---
+
+## 6. 契约变更登记表（Changelog）
+
+| 版本 | 日期 | 变更执行方 | 变更内容与原因 | 影响文件范围 | 审计/用户确认 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `v1.0.0` | 2026-12-18 | 初始设计与开发模型 | 确立 Phase 1 MVP 架构、Schema v1 与全部冻结契约 | 全仓库（基线建立） | 已验收基线 |
