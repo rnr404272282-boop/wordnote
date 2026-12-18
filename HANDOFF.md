@@ -7,16 +7,16 @@
 
 ## 一、当前总览
 
-- **当前所处阶段**：`Phase 1 (MVP) v1.0.2 文案去 AI 化与极简 SVG 图标完成` — **待监督/审计窗口复审 / 真机体验**
+- **当前所处阶段**：`Phase 1 (MVP) v1.0.3 设置页新增「关于」对齐版本完成` — **待监督/审计窗口复审 / 真机体验**
 - **下一阶段目标**：`Phase 2` — 实用语法模块（`EL.Grammar`）+ 词/语法双目标造句 + 网页语音输入 + 阅读理解题（**待审计复审通过及用户拍板启动**）
 - **版本与回滚基线**：
-  - 已在根目录初始化 Git 仓库（分支 `main`），基线包含 `f4e9ed9`、`8630216`、`2db2ccc`、`4b48006`、`fe9a97f`、`41b9d29`（v1.0.2 文案与图标升级）及本交接留档提交。
-  - 最新可回滚基线标签：`baseline-phase1-copy`（历史里程碑：`baseline-phase1-audit-fix1`、`baseline-phase1-polish`）。
+  - 已在根目录初始化 Git 仓库（分支 `main`），最新提交涵盖 `efc6ca4`（设置页「关于」卡片 `v1.0.3`）及 `CHANGELOG.md` / `HANDOFF.md` 对齐提交。
+  - 最新可回滚基线标签：`v1.0.3`（历史里程碑：`baseline-phase1-audit-fix1`、`baseline-phase1-polish`、`baseline-phase1-copy`）。
   - 随时可执行以下命令回滚或比对差异：
     ```powershell
     git log --oneline -n 8
-    git diff fe9a97f..HEAD --stat
-    git checkout baseline-phase1-copy
+    git diff baseline-phase1-copy..v1.0.3 --stat
+    git checkout v1.0.3
     ```
 
 ---
@@ -233,4 +233,21 @@
   - 全程 **0 console error / 0 page error**；
   - 确认 `WN / WordNote / 英语学习笔记` 与 4 个线框导航 SVG、音频图标 SVG 正常渲染，`🔊` 等装饰 Emoji 计数为 0；
   - 确认手机 `390×844` 下 7 个页面/子页视图横向滚动差值均为 `0`。
+
+---
+
+## 八、阶段交接记录：v1.0.3 设置页新增「关于」对齐版本号（2026-12-19 · 模型：Gemini 4 Neon）
+
+### [规则 3 · 范围锁定]
+- **本次允许修改的文件白名单**：`js/app.js`、`CHANGELOG.md`、`HANDOFF.md`
+- **实际修改文件**：实现提交 `efc6ca4` 仅修改 `js/app.js`；留档提交仅修改 `CHANGELOG.md` 与 `HANDOFF.md`。未触碰任何其他代码或契约文件。
+
+### [规则 5 · 交接状态与基线]
+- **可回滚基线**：分支 `main`，标签 `v1.0.3`。
+- **已完成**：设置页新增「关于」卡片（展示 `APP_VERSION = "v1.0.3"`、`APP_RELEASE_DATE = "2026-12-19"`、`Schema v1` 与本地数据计数），同步对齐 `CHANGELOG.md`、`HANDOFF.md` 与 Git Tag。
+- **未完成 / 风险**：无新增风险；Phase 2 / Phase 3 仍按路线图待启动。
+
+### [规则 7 · 验收留证]
+- **自动化校验**：`node --check` 全部 7 个 JS 文件 → `SYNTAX_OK`；`verify_blockers.js`、`verify_unit.js`、`verify_contracts.js` 全部通过。
+- **双视口浏览器实测（`1280×800` + `390×844`）**：零 console/page 错误，设置页「关于」卡片准确显示 `v1.0.3 · 2026-12-19`、`Schema v1` 与本地统计，手机端 `390×844` 横向滚动差值 `0`。
 

@@ -9,6 +9,7 @@
 
 | 版本 | 日期 | Git 标签 | 关联提交 | Schema | 核心主题 |
 | :--- | :--- | :--- | :--- | :---: | :--- |
+| **v1.0.3** | 2026-12-19 | `v1.0.3` | `efc6ca4` + 留档提交 | `v1` | 设置页新增「关于」卡片，对齐应用版本、Schema 与本地数据统计 |
 | **v1.0.2** | 2026-12-19 | `baseline-phase1-copy` | `41b9d29`, `9f9e658` | `v1` | 文案去 AI 化、更名 WordNote、极简 SVG 图标与 Prompt 反套话 |
 | **v1.0.1** | 2026-12-19 | `baseline-phase1-polish` | `4b48006`, `fe9a97f` | `v1` | Phase 1 12 项内部打磨与审计附注 1–4 清零 |
 | **v1.0.0** | 2026-12-19 | `baseline-phase1-audit-fix1` | `f4e9ed9`, `8630216`, `2db2ccc` | `v1` | Phase 1 MVP 正式基线（含治理规范与首轮审计 6 项阻断修复） |
@@ -16,10 +17,10 @@
 **常用版本比对与回滚命令**：
 ```powershell
 # 查看各里程碑差异摘要
-git diff baseline-phase1-audit-fix1..baseline-phase1-copy --stat
+git diff baseline-phase1-audit-fix1..v1.0.3 --stat
 
 # 切换到指定历史基线查看或回滚
-git checkout baseline-phase1-copy
+git checkout v1.0.3
 ```
 
 ---
@@ -28,6 +29,19 @@ git checkout baseline-phase1-copy
 
 - **Phase 2**：实用语法模块（`EL.Grammar`）、词+语法双目标造句联动、网页原生 `SpeechRecognition` 语音输入、短文阅读理解题。
 - **Phase 3**：基于 GitHub Gist 的免费跨端云同步（替换 `EL.Store.SyncAdapter` 占位）、Service Worker 离线缓存完善、成长趋势可视化。
+
+---
+
+## [v1.0.3] - 2026-12-19 · `v1.0.3`
+
+> **定位**：不改动核心逻辑与契约，在设置页新增「关于」信息卡片并对齐应用版本号。  
+> **关联提交**：`efc6ca4`（设置页「关于」卡片）、本版本文档留档提交
+
+### 新增
+- **设置页「关于」卡片**：在 `js/app.js` 底部新增「关于」区域，展示应用名（`WordNote · 英语笔记`）、对齐版本号（`v1.0.3 · 2026-12-19`）、数据格式（`Schema v1`）以及本机当前统计（已学词数 / 短文数 / 造句数）。
+
+### 涉及文件
+- `js/app.js`、`CHANGELOG.md`、`HANDOFF.md`
 
 ---
 
@@ -96,7 +110,7 @@ git checkout baseline-phase1-copy
 
 ## 维护约定（后续版本更新模板）
 
-每次完成新阶段或版本发布并打好 Git Tag 后，在「版本索引总览」与正文顶部按以下格式追加记录：
+每次完成新阶段或版本发布并打好 Git Tag 后，须同步更新 `js/app.js` 中的 `APP_VERSION` / `APP_RELEASE_DATE`、`HANDOFF.md` 与 Git Tag，并在「版本索引总览」和正文顶部按以下格式追加记录：
 
 ```markdown
 ## [vX.Y.Z] - YYYY-MM-DD · `<git-tag>`
