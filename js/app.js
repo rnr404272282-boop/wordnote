@@ -15,6 +15,9 @@
     settings: "设置"
   };
 
+  const APP_VERSION = "v1.0.3";
+  const APP_RELEASE_DATE = "2026-12-19";
+
   function applyTheme(theme) {
     const t = theme === "dark" ? "dark" : "light";
     document.documentElement.setAttribute("data-theme", t);
@@ -240,12 +243,15 @@
     const vocabCefr = EL.Adaptive.scoreToCEFR(p.vocabScore);
     const weakEntries = Object.entries(p.weakTags || {});
     const diag = EL.Speech.getVoiceDiagnostics();
+    const wordCount = EL.Store.getAllWords().length;
+    const articleCount = (state.articles || []).length;
+    const logCount = (state.sentenceLogs || []).length;
 
     container.innerHTML = `
       <div class="page-head">
         <div>
           <h1 class="page-title">设置</h1>
-          <p class="page-sub">接口、发音、错题笔记与数据备份</p>
+          <p class="page-sub">接口、发音、错题笔记、数据备份与版本信息</p>
         </div>
       </div>
 
@@ -389,6 +395,34 @@
           </div>
           <div class="hint">
             数据保存在本机浏览器中，可通过 JSON 文件导出备份或迁移到其他设备。
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>关于</span>
+          <span class="tag">${EL.escapeHtml(APP_VERSION)}</span>
+        </div>
+        <div class="stack" style="gap:8px;">
+          <div class="row-between">
+            <span class="hint">应用</span>
+            <span>WordNote · 英语笔记</span>
+          </div>
+          <div class="row-between">
+            <span class="hint">版本</span>
+            <span>${EL.escapeHtml(APP_VERSION)} · ${EL.escapeHtml(APP_RELEASE_DATE)}</span>
+          </div>
+          <div class="row-between">
+            <span class="hint">数据格式</span>
+            <span>Schema v${EL.escapeHtml(state.schemaVersion || 1)}</span>
+          </div>
+          <div class="row-between">
+            <span class="hint">本地数据</span>
+            <span>已学 ${wordCount} 词 · 短文 ${articleCount} 篇 · 造句 ${logCount} 条</span>
+          </div>
+          <div class="hint" style="padding-top:4px;border-top:1px solid var(--border);">
+            纯静态本地运行，数据与 API Key 仅保存在当前浏览器。版本记录见项目根目录 CHANGELOG.md。
           </div>
         </div>
       </div>
