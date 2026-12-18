@@ -1,0 +1,112 @@
+# 版本更新记录（CHANGELOG）
+
+> 记录 **WordNote · 英语笔记** 各版本的改动内容、对应 Git 标签与可回滚提交，便于日常查阅与跨模型交接对照。  
+> 配套文档：[DESIGN_AND_TECH_SPEC.md](./DESIGN_AND_TECH_SPEC.md)（契约与规范） · [AGENTS.md](./AGENTS.md)（协作规则） · [HANDOFF.md](./HANDOFF.md)（交接账本）
+
+---
+
+## 版本索引总览
+
+| 版本 | 日期 | Git 标签 | 关联提交 | Schema | 核心主题 |
+| :--- | :--- | :--- | :--- | :---: | :--- |
+| **v1.0.2** | 2026-12-19 | `baseline-phase1-copy` | `41b9d29`, `9f9e658` | `v1` | 文案去 AI 化、更名 WordNote、极简 SVG 图标与 Prompt 反套话 |
+| **v1.0.1** | 2026-12-19 | `baseline-phase1-polish` | `4b48006`, `fe9a97f` | `v1` | Phase 1 12 项内部打磨与审计附注 1–4 清零 |
+| **v1.0.0** | 2026-12-19 | `baseline-phase1-audit-fix1` | `f4e9ed9`, `8630216`, `2db2ccc` | `v1` | Phase 1 MVP 正式基线（含治理规范与首轮审计 6 项阻断修复） |
+
+**常用版本比对与回滚命令**：
+```powershell
+# 查看各里程碑差异摘要
+git diff baseline-phase1-audit-fix1..baseline-phase1-copy --stat
+
+# 切换到指定历史基线查看或回滚
+git checkout baseline-phase1-copy
+```
+
+---
+
+## [Unreleased] · 规划待启动
+
+- **Phase 2**：实用语法模块（`EL.Grammar`）、词+语法双目标造句联动、网页原生 `SpeechRecognition` 语音输入、短文阅读理解题。
+- **Phase 3**：基于 GitHub Gist 的免费跨端云同步（替换 `EL.Store.SyncAdapter` 占位）、Service Worker 离线缓存完善、成长趋势可视化。
+
+---
+
+## [v1.0.2] - 2026-12-19 · `baseline-phase1-copy`
+
+> **定位**：零功能变更、零契约变更，全面消除界面和提示词的“AI 味”。  
+> **关联提交**：`41b9d29`（实现与样式）、`9f9e658`（`HANDOFF.md` 留档）
+
+### 界面与视觉优化
+- **品牌更名**：由 `LexiFlow · AI 英语私教` 更名为 **WordNote · 英语笔记**（缩写标识 `WN`）。
+- **极简线框 SVG 图标**：侧边栏、手机底栏、主题切换钮与全部音频播放按钮替换为统一的 `1.8px / 2px` 线框内联 SVG，移除所有 `🏠 📚 💬 ⚙️ 🌓 🔊` 等表情符号。
+
+### 文案与提示词精简
+- **全站文案去 AI 化**：清理 `js/app.js`、`js/modules/vocab.js`、`js/modules/sentence.js` 中的装饰 Emoji、研发术语（`闭环`、`零 Token`、`易错画像`、`Phase 3`、`哑巴英语`）与过度热情的感叹号说教语，统一改为克制、直接的工具型短句。
+- **Prompt 反套话优化**：精简 `js/llm.js` 预设说明，要求生成短文避开通用 AI 作文腔（如 `fast-paced world` 等），批改点评直接指出错因和表达差异、不客套不用翻译腔。
+
+### 涉及文件
+- `manifest.json`、`index.html`、`css/style.css`、`js/app.js`、`js/llm.js`、`js/modules/vocab.js`、`js/modules/sentence.js`、`HANDOFF.md`
+
+---
+
+## [v1.0.1] - 2026-12-19 · `baseline-phase1-polish`
+
+> **定位**：不新增功能与契约，解决 Phase 1 细节 Bug、提升交互顺手度并清零审计附注 1–4。  
+> **关联提交**：`4b48006`（代码与样式）、`fe9a97f`（`HANDOFF.md` 留档）
+
+### 问题修复
+- **造句清空目标词生效**：修复点击 `×` 清空全部参考词后 `renderCurrent()` 自动填回 3 个默认词的问题，现在可真实进入「自由发挥模式」；删除或清空词库后同步清理残余内存词。
+- **设置页明文切换不丢输入**：`#btn-toggle-key` 切换显示/隐藏 API Key 前自动先保存表单输入，避免未保存的 Key 被重置回旧值。
+- **取消空队列静默偷换**：复习无到期词、听写「易错词/到期词」为空时不再悄然塞入普通词，改为诚实提示并提供一键切换全部单词的按钮；移除 `renderReview()` 递归调用并清理删词后的队列残留。
+
+### 体验与健壮性打磨
+- **短文规则词形变形高亮**：升级 `highlightArticleContent` 按词长降序匹配常见变形（如 `clarify → clarified`、`reschedule → rescheduling`、`grab → grabbed`），避免短词抢匹配或漏高亮。
+- **键盘流与播放反馈**：听写提交后自动聚焦「下一词」按钮，支持 `R` 重播与 `Enter` 切词自动播音；造句页支持 `Ctrl/Cmd + Enter` 提交；弹窗支持按 `Esc` 关闭；音频按钮接入 `.is-playing` 播放高亮态；删除单词与短文前增加确认提示。
+- **打通每日词数持久化**：学新词下拉框与 `settings.dailyNewGoal` 双向同步保存；导入 JSON 后重置文件选择框；补齐移动端长词折行（`overflow-wrap: anywhere`）与 `:focus-visible` 焦点环。
+- **清零审计附注 1–4**：`persistState()` 双写失败显式 `console.warn` + 页面提示；收紧免 Key `localhost/127.0.0.1` 边界正则；`normalizeState()` 对导入数值与 `weakTags` 做有界清洗；`generateWords`/`generateArticle` 校验核心字段非空，`testConnection` 跳过多余修复请求。
+
+### 涉及文件
+- `js/store.js`、`js/llm.js`、`js/modules/vocab.js`、`js/modules/sentence.js`、`js/app.js`、`css/style.css`、`HANDOFF.md`
+
+---
+
+## [v1.0.0] - 2026-12-19 · `baseline-phase1-audit-fix1`
+
+> **定位**：Phase 1 MVP 正式基线，建立治理体系并完成首轮审计 6 项阻断修复。  
+> **关联提交**：`f4e9ed9`（初版与阻断初修）、`8630216`（数值与 LLM 边界加固）、`2db2ccc`（`HANDOFF.md` 留档）
+
+### 核心功能交付
+- **跨端纯静态架构**：无需构建工具，支持电脑直接打开 `index.html` 与托管部署后的 PWA 手机端全屏使用，提供桌面侧边栏 + 手机底栏及亮/暗主题切换。
+- **本地存储与数据迁移**：IndexedDB 持久化 + `localStorage` 自动回退，支持脱敏 JSON 导出与按 `updatedAt` 时间戳合并导入；内置 6 词 + 1 篇短文的离线示例数据。
+- **动态难度与记忆引擎**：词汇与表达双维度 `0–100` 连续能力分映射 CEFR `A1–C2`；SM-2 间隔重复；结构化 `weakTags` 与最多 8 条 `memoryNotes`；每次请求 AI 仅注入紧凑学习画像。
+- **英/美双引擎发音**：支持全局及听写页切换 `en-US` / `en-GB` 与 `0.7x–1.2x` 语速；单词优先词典音轨并自动降级至 `speechSynthesis`，长文按句分段朗读防截断。
+- **OpenAI 兼容客户端**：内置 OpenAI、DeepSeek、硅基流动、OpenRouter、Gemini 兼容端点、本地 Ollama 预设；支持 `<think>` 剥离、容错 JSON 修复解析与连通性测试。
+- **单词模块**：学新词、本地/AI 混合复习、听写（含字符级 LCS 拼写差异高亮）、今日词生成高亮短文（弹窗查义 + 全文朗读）、词库搜索与筛选。
+- **造句模块**：自动带入今日/易错词，提供 15 个内置情景与 AI 定制情景、情景造句与对话回复双模式，返回评分、纠错归档与三档改写参考。
+
+### 审计阻断修复（1–6）
+1. 修复 `scoreToCEFR` 小数分（如 `36.5`）因闭整数区间断档被静默回退到 `A1` 的缺陷。
+2. 修复 `0` 分在默认值判断中被 `||` 误覆盖，以及 `null`/`""`/`false` 被 `Number()` 强转为 `0` 的缺陷。
+3. 补齐 `generateContextQuiz`、`generateScenario`、`evaluateSentence` 缺字段校验与 `testConnection` `res.ok` 校验，移除残缺题静默兜底。
+4. 修复 `EL.Speech` 旧会话 `utter.onerror` 漏检 `sessionId` 导致的音频状态竞态。
+5. 修复未收录词弹窗发音按钮未绑事件、内联 `onclick` 及词库首次渲染事件重复绑定。
+6. 建立 Git 仓库基线、`DESIGN_AND_TECH_SPEC.md`、`AGENTS.md` 与 `HANDOFF.md` 双窗口交接体系。
+
+---
+
+## 维护约定（后续版本更新模板）
+
+每次完成新阶段或版本发布并打好 Git Tag 后，在「版本索引总览」与正文顶部按以下格式追加记录：
+
+```markdown
+## [vX.Y.Z] - YYYY-MM-DD · `<git-tag>`
+
+> **定位**：一句话说明本版本目标与是否涉及契约/Schema 变更。  
+> **关联提交**：`<hash1>`（功能实现）、`<hash2>`（留档）
+
+### 新增 / 改进 / 修复
+- ...
+
+### 涉及文件
+- ...
+```
