@@ -114,6 +114,7 @@
   let rootEl = null;
   let mode = "free"; // "free" | "dialogue"
   let targetWords = [];
+  let hasInitializedTargets = false;
   let scenarioIndex = 0;
   let customScenario = null;
   let userText = "";
@@ -312,9 +313,26 @@
     `;
   }
 
+  function markPlayingBtn(btn) {
+    document.querySelectorAll(".audio-btn.is-playing").forEach((b) => b.classList.remove("is-playing"));
+    if (!btn) return () => {};
+    btn.classList.add("is-playing");
+    return () => btn.classList.remove("is-playing");
+  }
+
   function renderCurrent() {
     if (!rootEl) return;
-    if (!targetWords.length) pickDefaultTargetWords();
+    if (EL.Store.getAllWords().length === 0) {
+      targetWords = [];
+      lastFeedback = null;
+      lastResultMeta = null;
+      hasInitializedTargets = false;
+    } else if (!hasInitializedTargets) {
+      hasInitializedTargets = true;
+      if (!targetWords.length) pickDefaultTargetWords();
+    } else {
+      targetWords = targetWords.filter((w) => Boolean(EL.Store.getWord(w)));
+    }
 
     const scenario = getActiveScenario();
     const outCefr = EL.Adaptive.scoreToCEFR(EL.Store.getState().profile.outputScore);
@@ -396,7 +414,7 @@
           <div class="row-between">
             <span class="hint">别怕犯错！语法、介词、中式直译都会被记进个人易错画像。</span>
             <button type="button" class="btn btn-primary" id="btn-submit-sentence" ${isEvaluating ? "disabled" : ""}>
-              ${isEvaluating ? '<span class="spinner"></span> AI 私教批改中...' : "🚀 提交给 AI 批改"}
+              ${isEvaluating ? '<span class="spinner"></span> AI 私教批改中...' : "🚀 提交给 AI 批改 (Ctrl+Enter)"}
             </button>
           </div>
         </div>
@@ -449,11 +467,17 @@
     if (!rootEl) return;
 
     rootEl.querySelectorAll("[data-speak-target]").forEach((btn) => {
-      btn.addEventListener("click", () => EL.Speech.speakWord(btn.getAttribute("data-speak-target")));
+      btn.addEventListener("click", () => {
+        const clear = markPlayingBtn(btn);
+        EL.Speech.speakWord(btn.getAttribute("data-speak-target"), null, clear);
+      });
     });
 
     rootEl.querySelectorAll("[data-speak-sentence]").forEach((btn) => {
-      btn.addEventListener("click", () => EL.Speech.speakText(btn.getAttribute("data-speak-sentence")));
+      btn.addEventListener("click", () => {
+        const clear = markPlayingBtn(btn);
+        EL.Speech.speakText(btn.getAttribute("data-speak-sentence"), null, clear);
+      });
     });
 
     rootEl.querySelectorAll("[data-sent-mode]").forEach((btn) => {
@@ -520,6 +544,13 @@
     if (textarea) {
       textarea.addEventListener("input", (e) => {
         userText = e.target.value;
+      });
+      textarea.addEventListener("keydown", (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+          e.preventDefault();
+          const btn = rootEl.querySelector("#btn-submit-sentence");
+          if (btn && !btn.disabled) btn.click();
+        }
       });
     }
 
@@ -607,6 +638,7 @@
           return w ? w.word : String(k || "").trim();
         })
         .filter(Boolean);
+      hasInitializedTargets = true;
       if (resolved.length) {
         targetWords = resolved.slice(0, 4);
       }

@@ -83,7 +83,7 @@
     const dueWords = EL.Store.getDueWords();
     const topWeak = EL.Adaptive.getTopWeakTags(4);
     const notes = profile.memoryNotes || [];
-    const needsApi = !settings.apiKey && !/^https?:\/\/(localhost|127\.0\.0\.1)/i.test(settings.apiBaseUrl || "");
+    const needsApi = !settings.apiKey && !/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(settings.apiBaseUrl || "");
 
     container.innerHTML = `
       <div class="page-head">
@@ -91,7 +91,7 @@
           <h1 class="page-title">今日学习闭环</h1>
           <p class="page-sub">学新词 → 复习听写 → 今日词阅读 → 造句实战</p>
         </div>
-        <span class="tag tag-success">🔥 连续学习 ${profile.streakDays || 0} 天</span>
+        <span class="tag tag-success">🔥 连续学习 ${EL.escapeHtml(profile.streakDays || 0)} 天</span>
       </div>
 
       ${
@@ -174,7 +174,7 @@
               ${
                 topWeak.length
                   ? topWeak
-                      .map((t) => `<span class="tag tag-danger">${EL.escapeHtml(t.label)} (${t.count})</span>`)
+                      .map((t) => `<span class="tag tag-danger">${EL.escapeHtml(t.label)} (${EL.escapeHtml(t.count)})</span>`)
                       .join("")
                   : `<span class="hint">暂无易错记录，练习后会自动沉淀。</span>`
               }
@@ -346,7 +346,7 @@
                 weakEntries.length
                   ? weakEntries
                       .map(
-                        ([k, v]) => `<span class="tag tag-danger">${EL.escapeHtml(v.label || k)} (${v.count}) <button type="button" style="border:0;background:none;padding:0 2px;font-weight:800;" data-del-weak="${EL.escapeHtml(k)}">×</button></span>`
+                        ([k, v]) => `<span class="tag tag-danger">${EL.escapeHtml(v.label || k)} (${EL.escapeHtml(v.count)}) <button type="button" style="border:0;background:none;padding:0 2px;font-weight:800;" data-del-weak="${EL.escapeHtml(k)}">×</button></span>`
                       )
                       .join("")
                   : `<span class="hint">暂无易错标签</span>`
@@ -395,6 +395,13 @@
     `;
 
     // Bind Settings Events
+    const saveApiFormToStore = async () => {
+      const apiBaseUrl = container.querySelector("#set-baseurl").value.trim() || "https://api.openai.com/v1";
+      const model = container.querySelector("#set-model").value.trim() || "gpt-4o-mini";
+      const apiKey = container.querySelector("#set-apikey").value.trim();
+      await EL.Store.updateSettings({ apiBaseUrl, model, apiKey });
+    };
+
     container.querySelectorAll("[data-preset]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const pId = btn.getAttribute("data-preset");
@@ -415,17 +422,11 @@
         "实际请求端点：" + EL.LLM.resolveEndpoint(baseInput.value);
     });
 
-    container.querySelector("#btn-toggle-key").addEventListener("click", () => {
+    container.querySelector("#btn-toggle-key").addEventListener("click", async () => {
+      await saveApiFormToStore();
       showApiKey = !showApiKey;
       renderSettings(container);
     });
-
-    const saveApiFormToStore = async () => {
-      const apiBaseUrl = container.querySelector("#set-baseurl").value.trim() || "https://api.openai.com/v1";
-      const model = container.querySelector("#set-model").value.trim() || "gpt-4o-mini";
-      const apiKey = container.querySelector("#set-apikey").value.trim();
-      await EL.Store.updateSettings({ apiBaseUrl, model, apiKey });
-    };
 
     container.querySelector("#btn-save-api").addEventListener("click", async () => {
       await saveApiFormToStore();
@@ -517,7 +518,8 @@
     });
 
     container.querySelector("#file-import-json").addEventListener("change", (e) => {
-      const file = e.target.files && e.target.files[0];
+      const inputEl = e.target;
+      const file = inputEl.files && inputEl.files[0];
       if (!file) return;
       const reader = new FileReader();
       reader.onload = async () => {
@@ -528,6 +530,8 @@
           renderSettings(container);
         } catch (err) {
           toast(err.message || "导入失败", "danger");
+        } finally {
+          inputEl.value = "";
         }
       };
       reader.readAsText(file);
@@ -605,6 +609,12 @@
         if (e.target === modalRoot) closeModal();
       });
     }
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && modalRoot && !modalRoot.hidden) {
+        closeModal();
+      }
+    });
 
     navigate("dashboard");
   }

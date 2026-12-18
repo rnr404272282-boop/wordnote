@@ -139,7 +139,7 @@
 
   async function rawChatCompletion({ baseUrl, apiKey, model, messages, temperature, maxTokens, timeoutMs }) {
     const endpoint = resolveEndpoint(baseUrl);
-    const isLocal = /^https?:\/\/(localhost|127\.0\.0\.1)/i.test(endpoint);
+    const isLocal = /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(endpoint);
     if (!apiKey && !isLocal) {
       const err = new Error("尚未配置 API Key，请先在「记忆与设置」中填写。");
       err.code = "CONFIG_MISSING";
@@ -210,7 +210,7 @@
     return content;
   }
 
-  async function chatJSON({ systemPrompt, userPrompt, temperature, maxTokens, overrideConfig }) {
+  async function chatJSON({ systemPrompt, userPrompt, temperature, maxTokens, overrideConfig, noRepair }) {
     const settings = Object.assign({}, EL.Store.getState().settings, overrideConfig || {});
     const messages = [
       { role: "system", content: systemPrompt },
@@ -228,7 +228,8 @@
 
     try {
       return extractJSON(firstRaw);
-    } catch (_) {
+    } catch (parseErr) {
+      if (noRepair) throw parseErr;
       // One compact repair call before failing
       const repairRaw = await rawChatCompletion({
         baseUrl: settings.apiBaseUrl,
@@ -261,6 +262,7 @@
       const started = Date.now();
       const parsed = await chatJSON({
         overrideConfig,
+        noRepair: true,
         systemPrompt: "Return ONLY valid JSON: {\"ok\":true,\"reply\":\"ready\"}",
         userPrompt: "ping",
         temperature: 0,
@@ -295,7 +297,19 @@
       if (!res || !Array.isArray(res.words) || !res.words.length) {
         throw new Error("模型未返回有效的单词列表");
       }
-      return res.words;
+      const validWords = res.words.filter(
+        (item) =>
+          item &&
+          typeof item === "object" &&
+          typeof item.word === "string" &&
+          item.word.trim().length > 0 &&
+          typeof item.meaning === "string" &&
+          item.meaning.trim().length > 0
+      );
+      if (!validWords.length) {
+        throw new Error("模型返回的单词条目缺少有效的 word / meaning 字段");
+      }
+      return validWords;
     },
 
     async generateContextQuiz({ wordObj }) {
@@ -346,7 +360,7 @@
       ].join("\n");
 
       const res = await chatJSON({ systemPrompt, userPrompt, temperature: 0.75, maxTokens: 1400 });
-      if (!res || !res.content) {
+      if (!res || typeof res.content !== "string" || !res.content.trim()) {
         throw new Error("模型未能生成短文内容");
       }
       return res;

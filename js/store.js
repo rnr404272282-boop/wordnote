@@ -64,6 +64,23 @@
 
   let state = defaultState();
   let dbInstance = null;
+  let storageWarned = false;
+
+  function parseFinite(val) {
+    if (val === null || val === undefined || val === "" || typeof val === "boolean") return NaN;
+    const n = Number(val);
+    return Number.isFinite(n) ? n : NaN;
+  }
+
+  function finiteOr(val, fallback) {
+    const n = parseFinite(val);
+    return Number.isFinite(n) ? n : fallback;
+  }
+
+  function clampNum(val, min, max, fallback) {
+    const n = finiteOr(val, fallback);
+    return Math.max(min, Math.min(max, n));
+  }
 
   function openIDB() {
     return new Promise((resolve, reject) => {
@@ -129,12 +146,37 @@
       sentenceLogs: Array.isArray(raw.sentenceLogs) ? raw.sentenceLogs : []
     };
     merged.settings.sync = Object.assign({}, base.settings.sync, (raw.settings && raw.settings.sync) || {});
-    merged.profile.weakTags =
+    merged.settings.speechRate = clampNum(merged.settings.speechRate, 0.7, 1.2, 1.0);
+    merged.settings.dailyNewGoal = Math.round(clampNum(merged.settings.dailyNewGoal, 2, 10, 6));
+    merged.profile.vocabScore = clampNum(merged.profile.vocabScore, 0, 100, 28);
+    merged.profile.grammarScore = clampNum(merged.profile.grammarScore, 0, 100, 28);
+    merged.profile.outputScore = clampNum(merged.profile.outputScore, 0, 100, 25);
+    merged.profile.vocabStreak = Math.max(0, Math.floor(finiteOr(merged.profile.vocabStreak, 0)));
+    merged.profile.vocabWrongStreak = Math.max(0, Math.floor(finiteOr(merged.profile.vocabWrongStreak, 0)));
+    merged.profile.streakDays = Math.max(0, Math.floor(finiteOr(merged.profile.streakDays, 0)));
+    merged.profile.todayLearnedCount = Math.max(0, Math.floor(finiteOr(merged.profile.todayLearnedCount, 0)));
+
+    const rawTags =
       raw.profile && raw.profile.weakTags && typeof raw.profile.weakTags === "object"
         ? raw.profile.weakTags
         : {};
+    const cleanTags = {};
+    Object.keys(rawTags).forEach((k) => {
+      const v = rawTags[k];
+      if (!v || typeof v !== "object") return;
+      cleanTags[k] = {
+        label: String(v.label || k),
+        count: Math.max(0, Math.floor(finiteOr(v.count, 1))),
+        examples: Array.isArray(v.examples) ? v.examples.map(String).slice(-5) : [],
+        lastSeenAt: Math.max(0, Math.floor(finiteOr(v.lastSeenAt, 0)))
+      };
+    });
+    merged.profile.weakTags = cleanTags;
+
     merged.profile.memoryNotes =
-      raw.profile && Array.isArray(raw.profile.memoryNotes) ? raw.profile.memoryNotes : [];
+      raw.profile && Array.isArray(raw.profile.memoryNotes)
+        ? raw.profile.memoryNotes.map(String).slice(-8)
+        : [];
 
     // Roll over daily counter if date changed
     const today = EL.todayStr();
@@ -151,9 +193,12 @@
 
   async function persistState() {
     const snapshot = cloneState(state);
+    let idbOk = false;
+    let lsOk = false;
     try {
       if (dbInstance) {
         await idbSet(STATE_KEY, snapshot);
+        idbOk = true;
       }
     } catch (_) {
       // Fall through to localStorage
@@ -161,9 +206,19 @@
     try {
       if (typeof localStorage !== "undefined") {
         localStorage.setItem(LS_FALLBACK_KEY, JSON.stringify(snapshot));
+        lsOk = true;
       }
     } catch (_) {
-      // Ignore storage quota errors cleanly
+      // Both storage layers checked below
+    }
+    if (!idbOk && !lsOk) {
+      console.warn("[LexiFlow] 本地持久化失败：IndexedDB 与 localStorage 均不可写，当前进度仅保存在本次会话。");
+      if (!storageWarned && EL.App && typeof EL.App.toast === "function") {
+        storageWarned = true;
+        EL.App.toast("本地存储不可用，当前进度仅保留在本次页面会话中", "warn");
+      }
+    } else {
+      storageWarned = false;
     }
   }
 

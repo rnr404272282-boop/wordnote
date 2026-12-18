@@ -20,6 +20,7 @@
   let reviewQueue = [];
   let reviewIndex = 0;
   let reviewMode = "local"; // "local" | "ai"
+  let reviewIsFreePractice = false;
   let reviewQuestion = null;
   let reviewAnswered = null; // null | { correct, result, chosen }
   let isLoadingQuiz = false;
@@ -43,6 +44,36 @@
   // Wordbook state
   let wbSearch = "";
   let wbFilter = "all"; // "all" | "today" | "weak" | "learning" | "mastered"
+
+  function syncQueuesWithStore() {
+    lastGeneratedKeys = lastGeneratedKeys.filter((k) => Boolean(EL.Store.getWord(k)));
+    selectedArticleWords = selectedArticleWords.filter((w) => Boolean(EL.Store.getWord(w)));
+    reviewQueue = reviewQueue.filter((k) => Boolean(EL.Store.getWord(k)));
+    if (reviewIndex >= reviewQueue.length) {
+      reviewQuestion = null;
+      reviewAnswered = null;
+    } else if (reviewQuestion && reviewQuestion.word && !EL.Store.getWord(reviewQuestion.word.key)) {
+      reviewQuestion = null;
+      reviewAnswered = null;
+    }
+    dictQueue = dictQueue.filter((k) => Boolean(EL.Store.getWord(k)));
+    if (dictIndex >= dictQueue.length || (dictSubmitted && (!dictQueue[dictIndex] || !EL.Store.getWord(dictQueue[dictIndex])))) {
+      dictSubmitted = null;
+      dictHintVisible = false;
+    }
+    const articles = EL.Store.getState().articles || [];
+    if (activeArticleId && !articles.some((a) => a.id === activeArticleId)) {
+      activeArticleId = null;
+      showTranslation = false;
+    }
+  }
+
+  function markPlayingBtn(btn) {
+    document.querySelectorAll(".audio-btn.is-playing").forEach((b) => b.classList.remove("is-playing"));
+    if (!btn) return () => {};
+    btn.classList.add("is-playing");
+    return () => btn.classList.remove("is-playing");
+  }
 
   function cleanupDictationKeys() {
     if (dictKeyHandler) {
@@ -125,6 +156,8 @@
   /* ---------------- 1. LEARN SUB-TAB ---------------- */
   function renderLearn() {
     const settings = EL.Store.getState().settings;
+    const goal = Number(settings.dailyNewGoal);
+    batchCount = [4, 6, 8].includes(goal) ? goal : 6;
     const cefr = EL.Adaptive.scoreToCEFR(EL.Store.getState().profile.vocabScore);
     const words = lastGeneratedKeys.map((k) => EL.Store.getWord(k)).filter(Boolean);
 
@@ -166,7 +199,7 @@
               ${isGeneratingWords ? '<span class="spinner"></span> 正在生成中...' : "🚀 生成今日新词"}
             </button>
           </div>
-          ${!settings.apiKey && !/^https?:\/\/(localhost|127\.0\.0\.1)/i.test(settings.apiBaseUrl || "")
+          ${!settings.apiKey && !/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(settings.apiBaseUrl || "")
             ? `<div class="hint" style="color:var(--warn);">提示：尚未配置 API Key，可先去「记忆与设置」填写，或在首页点击「加载示例数据」离线体验。</div>`
             : ""}
         </div>
@@ -195,9 +228,11 @@
   /* ---------------- 2. REVIEW SUB-TAB ---------------- */
   function buildReviewQueue(forceAll) {
     const due = EL.Store.getDueWords();
-    if (!forceAll && due.length) {
+    if (!forceAll) {
+      reviewIsFreePractice = false;
       reviewQueue = due.map((w) => w.key);
     } else {
+      reviewIsFreePractice = true;
       reviewQueue = EL.Store.getAllWords()
         .filter((w) => w.status !== "mastered")
         .slice(0, 15)
@@ -273,10 +308,11 @@
     }
 
     if (!reviewQueue.length || reviewIndex >= reviewQueue.length) {
+      const doneTitle = dueCount === 0 && !reviewQueue.length ? "🎉 今日到期复习已清零！" : "🎉 本轮复习已完成！";
       return `
         <div class="card empty-state">
           <div style="font-size:32px;margin-bottom:8px;">🎉</div>
-          <h3 style="margin:0 0 6px;">本轮复习已完成！</h3>
+          <h3 style="margin:0 0 6px;">${doneTitle}</h3>
           <p class="hint">当前到期复习词：${dueCount} 个 · 词库总计：${allCount} 个</p>
           <div class="row" style="justify-content:center;margin-top:12px;">
             <button type="button" class="btn btn-soft" id="btn-review-all">自由抽查全部单词（0 Token）</button>
@@ -286,19 +322,36 @@
       `;
     }
 
+    if (!reviewQuestion && reviewIndex < reviewQueue.length) {
+      prepareLocalQuestion();
+    }
     const q = reviewQuestion;
     const w = q && q.word;
     if (!q || !w) {
-      buildReviewQueue(false);
-      return renderReview();
+      return `
+        <div class="card empty-state">
+          <div style="font-size:32px;margin-bottom:8px;">🎉</div>
+          <h3 style="margin:0 0 6px;">本轮复习已结束</h3>
+          <p class="hint">当前到期复习词：${dueCount} 个 · 词库总计：${allCount} 个</p>
+          <div class="row" style="justify-content:center;margin-top:12px;">
+            <button type="button" class="btn btn-soft" id="btn-review-all">自由抽查全部单词（0 Token）</button>
+          </div>
+        </div>
+      `;
     }
 
     const progressPct = Math.round(((reviewIndex + 1) / reviewQueue.length) * 100);
+    const reviewModeBadge =
+      reviewMode === "ai"
+        ? "✨ AI 全新语境考题"
+        : reviewIsFreePractice
+          ? "⚡ 自由加练（0 Token）"
+          : "⚡ 到期复习（0 Token）";
 
     return `
       <div class="card">
         <div class="row-between" style="margin-bottom:8px;">
-          <span class="tag">${reviewMode === "ai" ? "✨ AI 全新语境考题" : "⚡ 本地零 Token 复习"}</span>
+          <span class="tag">${reviewModeBadge}</span>
           <span class="hint">进度 ${reviewIndex + 1} / ${reviewQueue.length}</span>
         </div>
         <div class="progress-track" style="margin-bottom:16px;">
@@ -403,9 +456,6 @@
     else if (dictPool === "due") picked = dueWords;
     else picked = allWords;
 
-    if (!picked.length && allWords.length) {
-      picked = allWords.slice(0, 12);
-    }
     dictQueue = picked.map((w) => w.key);
     dictIndex = 0;
     dictHintVisible = false;
@@ -422,12 +472,20 @@
         e.preventDefault();
         const w = EL.Store.getWord(dictQueue[dictIndex]);
         if (w) EL.Speech.speakWord(w.word);
-      } else if (e.key === "Enter" && dictSubmitted && document.activeElement && document.activeElement.id !== "dict-input") {
+      } else if (
+        e.key === "Enter" &&
+        dictSubmitted &&
+        document.activeElement &&
+        document.activeElement.id !== "dict-input" &&
+        document.activeElement.id !== "btn-dict-next"
+      ) {
         e.preventDefault();
         dictIndex += 1;
         dictHintVisible = false;
         dictSubmitted = null;
         renderCurrent();
+        const nextW = EL.Store.getWord(dictQueue[dictIndex]);
+        if (nextW) EL.Speech.speakWord(nextW.word);
       }
     };
     document.addEventListener("keydown", dictKeyHandler);
@@ -464,13 +522,31 @@
         </div>
 
         ${
-          !curWord
+          !dictQueue.length
             ? `<div class="empty-state">
                 <div style="font-size:30px;margin-bottom:6px;">🎧</div>
-                <div>这一组听写已全部完成！</div>
-                <button type="button" class="btn btn-primary" style="margin-top:12px;" id="btn-dict-restart">再听写一轮</button>
+                <div>${
+                  dictPool === "weak"
+                    ? "暂无易错词记录 🎉"
+                    : dictPool === "due"
+                      ? "当前暂无到期复习词 🎉"
+                      : dictPool === "today"
+                        ? "今日还没有新学或答错的词"
+                        : "当前词库为空"
+                }</div>
+                ${
+                  dictPool !== "all"
+                    ? `<button type="button" class="btn btn-soft" style="margin-top:12px;" data-dict-pool="all">切换到全部单词听写</button>`
+                    : ""
+                }
               </div>`
-            : `<div class="dictation-box">
+            : !curWord
+              ? `<div class="empty-state">
+                  <div style="font-size:30px;margin-bottom:6px;">🎧</div>
+                  <div>这一组听写已全部完成！</div>
+                  <button type="button" class="btn btn-primary" style="margin-top:12px;" id="btn-dict-restart">再听写一轮</button>
+                </div>`
+              : `<div class="dictation-box">
                 <div class="hint" style="margin-bottom:10px;">听写第 ${dictIndex + 1} / ${dictQueue.length} 词（桌面端按 R 重播）</div>
                 <div class="row" style="justify-content:center;margin-bottom:14px;">
                   <button type="button" class="btn btn-primary" id="btn-dict-play">🔊 播放发音</button>
@@ -551,22 +627,50 @@
     selectedArticleWords = pool;
   }
 
+  function buildInflectionBranches(lower) {
+    const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const branches = [`${esc(lower)}(?:s|es|ed|d|ing|er|est|ly)?`];
+    if (lower.length >= 3 && lower.endsWith("e") && !lower.endsWith("ee")) {
+      branches.push(`${esc(lower.slice(0, -1))}(?:ing|ed|er|est)`);
+    }
+    if (lower.length >= 3 && /[bcdfghjklmnpqrstvwxyz]y$/.test(lower)) {
+      branches.push(`${esc(lower.slice(0, -1))}(?:ies|ied|ier|iest|ily)`);
+    }
+    if (
+      lower.length >= 3 &&
+      /^[a-z]*[bcdfghjklmnpqrstvwxyz][aeiou][bcdfghjklmnpqrstvz]$/.test(lower)
+    ) {
+      branches.push(`${esc(lower + lower.slice(-1))}(?:ed|ing|er|est)`);
+    }
+    return branches;
+  }
+
   function highlightArticleContent(content, targetWords) {
     const text = String(content || "");
-    const cleanTargets = (targetWords || []).map((w) => String(w || "").trim()).filter(Boolean);
-    if (!cleanTargets.length) return EL.escapeHtml(text);
+    const dedupMap = new Map();
+    (targetWords || []).forEach((w) => {
+      const clean = String(w || "").trim();
+      if (clean && !dedupMap.has(clean.toLowerCase())) {
+        dedupMap.set(clean.toLowerCase(), clean);
+      }
+    });
+    const sortedTargets = Array.from(dedupMap.values()).sort((a, b) => b.length - a.length);
+    if (!sortedTargets.length) return EL.escapeHtml(text);
 
-    // Map inflected stems back to canonical target word
-    const lookup = new Map();
-    const patterns = [];
-    cleanTargets.forEach((w) => {
+    const matchers = [];
+    const allPatterns = [];
+    sortedTargets.forEach((w) => {
       const lower = w.toLowerCase();
-      lookup.set(lower, w);
-      const esc = lower.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      patterns.push(`${esc}(?:s|es|ed|d|ing|er|est|ly)?`);
+      const branches = buildInflectionBranches(lower);
+      allPatterns.push(...branches);
+      matchers.push({
+        word: w,
+        lower,
+        re: new RegExp(`^(?:${branches.join("|")})$`, "i")
+      });
     });
 
-    const regex = new RegExp(`\\b(${patterns.join("|")})\\b`, "gi");
+    const regex = new RegExp(`\\b(${allPatterns.join("|")})\\b`, "gi");
     let out = "";
     let lastIndex = 0;
     let match;
@@ -577,14 +681,10 @@
       }
       const matchedText = match[0];
       const lowerMatched = matchedText.toLowerCase();
-      let canonical = lookup.get(lowerMatched);
+      let canonical = dedupMap.get(lowerMatched);
       if (!canonical) {
-        for (const [k, orig] of lookup.entries()) {
-          if (lowerMatched.startsWith(k)) {
-            canonical = orig;
-            break;
-          }
-        }
+        const hit = matchers.find((m) => m.re.test(matchedText));
+        if (hit) canonical = hit.word;
       }
       out += `<button type="button" class="target-word-hl" data-article-word="${EL.escapeHtml(canonical || matchedText)}">${EL.escapeHtml(matchedText)}</button>`;
       lastIndex = regex.lastIndex;
@@ -776,6 +876,7 @@
   /* ---------------- RENDER & EVENTS ---------------- */
   function renderCurrent() {
     if (!rootEl) return;
+    syncQueuesWithStore();
     if (activeSubTab !== "dictation") cleanupDictationKeys();
 
     const subTabs = [
@@ -896,13 +997,15 @@
       btn.addEventListener("click", () => {
         const w = btn.getAttribute("data-speak-word");
         const acc = btn.getAttribute("data-accent");
-        EL.Speech.speakWord(w, acc);
+        const clear = markPlayingBtn(btn);
+        EL.Speech.speakWord(w, acc, clear);
       });
     });
 
     scope.querySelectorAll("[data-speak-text]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        EL.Speech.speakText(btn.getAttribute("data-speak-text"));
+        const clear = markPlayingBtn(btn);
+        EL.Speech.speakText(btn.getAttribute("data-speak-text"), null, clear);
       });
     });
 
@@ -964,8 +1067,9 @@
 
     const batchSelect = rootEl.querySelector("#batch-count-select");
     if (batchSelect) {
-      batchSelect.addEventListener("change", (e) => {
+      batchSelect.addEventListener("change", async (e) => {
         batchCount = Number(e.target.value) || 6;
+        await EL.Store.updateSettings({ dailyNewGoal: batchCount });
       });
     }
 
@@ -1172,7 +1276,9 @@
     if (activeSubTab === "dictation") {
       bindDictationKeys();
       const inputEl = rootEl.querySelector("#dict-input");
+      const nextBtnEl = rootEl.querySelector("#btn-dict-next");
       if (inputEl && !dictSubmitted) inputEl.focus();
+      else if (nextBtnEl && dictSubmitted) nextBtnEl.focus();
     }
 
     // Article handlers
@@ -1283,6 +1389,7 @@
 
     rootEl.querySelectorAll("[data-delete-article]").forEach((btn) => {
       btn.addEventListener("click", async () => {
+        if (!window.confirm("确定删除这篇已缓存的短文吗？")) return;
         const id = btn.getAttribute("data-delete-article");
         await EL.Store.deleteArticle(id);
         if (activeArticleId === id) activeArticleId = null;
@@ -1298,6 +1405,7 @@
       if (withCommon) bindCommonWordActions(listEl);
       listEl.querySelectorAll("[data-del-word]").forEach((btn) => {
         btn.addEventListener("click", async () => {
+          if (!window.confirm("确定从词库删除这个单词吗？")) return;
           await EL.Store.deleteWord(btn.getAttribute("data-del-word"));
           EL.App.toast("已从词库删除", "success");
           renderCurrent();

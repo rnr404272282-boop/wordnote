@@ -68,6 +68,14 @@ button {
   cursor: pointer;
 }
 
+button:focus-visible,
+.input:focus-visible,
+.select:focus-visible,
+.textarea:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
 [hidden] {
   display: none !important;
 }
@@ -1018,6 +1026,16 @@ button {
 .toast-success { background: var(--success); color: #fff; }
 .toast-danger { background: var(--danger); color: #fff; }
 .toast-warn { background: var(--warn); color: #fff; }
+
+.word-card,
+.example-box,
+.article-body,
+.tier-text,
+.correction-item,
+.scenario-box {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
 
 .code-preview {
   font-family: var(--font-mono);
