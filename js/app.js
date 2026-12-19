@@ -7,6 +7,10 @@
   let isTestingApi = false;
   let apiTestMessage = "";
   let showApiKey = false;
+  let showSyncToken = false;
+  let isTestingSync = false;
+  let isSyncingNow = false;
+  let syncFeedbackMsg = "";
 
   const VIEW_TITLES = {
     dashboard: "今日",
@@ -15,8 +19,27 @@
     settings: "设置"
   };
 
-  const APP_VERSION = "v1.0.3";
+  const APP_VERSION = "v1.1.0";
   const APP_RELEASE_DATE = "2026-12-19";
+
+  function formatSyncTime(ts) {
+    if (!ts) return "尚未同步";
+    const d = new Date(ts);
+    const hh = String(d.getHours()).padStart(2, "0");
+    const mm = String(d.getMinutes()).padStart(2, "0");
+    const ss = String(d.getSeconds()).padStart(2, "0");
+    return `${EL.todayStr(d)} ${hh}:${mm}:${ss}`;
+  }
+
+  function renderSyncStatusText() {
+    const syncCfg = EL.Store.getState().settings.sync || {};
+    const st = EL.Store.SyncAdapter.getStatus();
+    if (syncFeedbackMsg) return syncFeedbackMsg;
+    if (st.state === "syncing") return "同步中...";
+    if (st.state === "error" && st.lastError) return `同步失败：${st.lastError}`;
+    if (syncCfg.lastSyncAt) return `上次同步：${formatSyncTime(syncCfg.lastSyncAt)}`;
+    return "尚未同步";
+  }
 
   function applyTheme(theme) {
     const t = theme === "dark" ? "dark" : "light";
@@ -381,6 +404,51 @@
       </div>
 
       <div class="card">
+        <div class="card-title">
+          <span>云同步</span>
+          <span class="tag">${s.sync && s.sync.provider === "webdav-proxy" ? "已启用" : "未启用"}</span>
+        </div>
+        <div class="stack">
+          <div class="row-between">
+            <span>同步方式</span>
+            <select id="set-sync-provider" class="select" style="width:auto;min-height:38px;">
+              <option value="none" ${!s.sync || s.sync.provider !== "webdav-proxy" ? "selected" : ""}>关闭（仅本机）</option>
+              <option value="webdav-proxy" ${s.sync && s.sync.provider === "webdav-proxy" ? "selected" : ""}>坚果云（经代理）</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label class="field-label" for="set-sync-url">代理地址（Cloudflare Worker URL）</label>
+            <input id="set-sync-url" class="input" type="url" value="${EL.escapeHtml((s.sync && s.sync.workerUrl) || "")}" placeholder="https://wordnote-sync.yourname.workers.dev" />
+          </div>
+
+          <div class="field">
+            <label class="field-label" for="set-sync-token">同步口令（仅留在本机）</label>
+            <div class="row">
+              <input id="set-sync-token" class="input" type="${showSyncToken ? "text" : "password"}" value="${EL.escapeHtml((s.sync && s.sync.syncToken) || "")}" placeholder="与 Worker 中 SYNC_TOKEN 一致" style="flex:1;" />
+              <button type="button" class="btn btn-ghost" id="btn-toggle-sync-token">${showSyncToken ? "隐藏" : "显示"}</button>
+            </div>
+          </div>
+
+          <div class="row">
+            <button type="button" class="btn btn-primary" id="btn-save-sync">保存同步配置</button>
+            <button type="button" class="btn btn-ghost" id="btn-test-sync" ${isTestingSync ? "disabled" : ""}>
+              ${isTestingSync ? '<span class="spinner"></span> 测试中...' : "测试连接"}
+            </button>
+            <button type="button" class="btn btn-soft" id="btn-sync-now" ${isSyncingNow ? "disabled" : ""}>
+              ${isSyncingNow ? '<span class="spinner"></span> 同步中...' : "立即同步"}
+            </button>
+          </div>
+
+          <div class="hint" id="sync-status-line">${EL.escapeHtml(renderSyncStatusText())}</div>
+
+          <div class="hint">
+            坚果云账号与应用密码配在 Cloudflare Worker 环境变量中，部署步骤见 sync-worker/DEPLOY.md。启用后，词库、成绩、常错点与接口配置（含 API Key）会同步至你的坚果云文件；代理地址与同步口令仅留在本机。
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
         <div class="card-title"><span>数据备份</span></div>
         <div class="stack">
           <label class="row" style="font-size:13px;">
@@ -422,7 +490,7 @@
             <span>已学 ${wordCount} 词 · 短文 ${articleCount} 篇 · 造句 ${logCount} 条</span>
           </div>
           <div class="hint" style="padding-top:4px;border-top:1px solid var(--border);">
-            纯静态本地运行，数据与 API Key 仅保存在当前浏览器。版本记录见项目根目录 CHANGELOG.md。
+            纯静态运行；启用云同步时，词库、成绩与接口配置会经 HTTPS 同步至你的坚果云私有文件，代理地址与同步口令仅留在本机。版本记录见 CHANGELOG.md。
           </div>
         </div>
       </div>
@@ -511,6 +579,7 @@
       const prof = EL.Store.getState().profile;
       prof.vocabScore = seed;
       prof.outputScore = seed;
+      prof.scoresUpdatedAt = Date.now();
       await EL.Store.save();
       updateChrome();
       toast(`已将起点设为 ${lv}`, "success");
@@ -536,6 +605,70 @@
       if (!val) return;
       EL.Adaptive.addMemoryNote(val);
       renderSettings(container);
+    });
+
+    const saveSyncFormToStore = async () => {
+      const provider = container.querySelector("#set-sync-provider").value === "webdav-proxy" ? "webdav-proxy" : "none";
+      const workerUrl = container.querySelector("#set-sync-url").value.trim();
+      const syncToken = container.querySelector("#set-sync-token").value.trim();
+      await EL.Store.updateSettings({ sync: { provider, workerUrl, syncToken } });
+      return { provider, workerUrl, syncToken };
+    };
+
+    container.querySelector("#btn-toggle-sync-token").addEventListener("click", async () => {
+      await saveApiFormToStore();
+      await saveSyncFormToStore();
+      showSyncToken = !showSyncToken;
+      renderSettings(container);
+    });
+
+    container.querySelector("#btn-save-sync").addEventListener("click", async () => {
+      await saveApiFormToStore();
+      const cfg = await saveSyncFormToStore();
+      syncFeedbackMsg = cfg.provider === "webdav-proxy" ? "同步配置已保存" : "已关闭云同步";
+      toast(syncFeedbackMsg, "success");
+      renderSettings(container);
+    });
+
+    container.querySelector("#btn-test-sync").addEventListener("click", async () => {
+      await saveApiFormToStore();
+      const cfg = await saveSyncFormToStore();
+      isTestingSync = true;
+      syncFeedbackMsg = "";
+      renderSettings(container);
+      try {
+        const res = await EL.Store.SyncAdapter.testConnection(cfg);
+        syncFeedbackMsg = `连接正常 · ${res.latencyMs} ms${res.remoteEmpty ? "（云端文件尚未创建，首次同步会自动写入）" : ""}`;
+        toast("同步代理连接成功", "success");
+      } catch (err) {
+        syncFeedbackMsg = `连接失败：${err.message}`;
+        toast("同步连接失败", "danger");
+      } finally {
+        isTestingSync = false;
+        renderSettings(container);
+      }
+    });
+
+    container.querySelector("#btn-sync-now").addEventListener("click", async () => {
+      await saveApiFormToStore();
+      await saveSyncFormToStore();
+      isSyncingNow = true;
+      syncFeedbackMsg = "";
+      renderSettings(container);
+      try {
+        const res = await EL.Store.SyncAdapter.syncNow({ reason: "manual" });
+        if (res && res.ok) {
+          syncFeedbackMsg = `已同步 · ${formatSyncTime(res.lastSyncAt)} · 共 ${res.wordCount} 词`;
+          updateChrome();
+          toast("同步完成", "success");
+        }
+      } catch (err) {
+        syncFeedbackMsg = `同步失败：${err.message}`;
+        toast("同步失败", "danger");
+      } finally {
+        isSyncingNow = false;
+        renderSettings(container);
+      }
     });
 
     container.querySelector("#btn-export-json").addEventListener("click", () => {
@@ -650,7 +783,29 @@
       }
     });
 
+    window.addEventListener("wordnote:synced", (e) => {
+      const detail = (e && e.detail) || {};
+      updateChrome();
+      const statusEl = document.getElementById("sync-status-line");
+      if (statusEl) {
+        statusEl.textContent = renderSyncStatusText();
+      }
+      const activeTag = document.activeElement && document.activeElement.tagName;
+      const isTyping = activeTag === "INPUT" || activeTag === "TEXTAREA" || activeTag === "SELECT";
+      if (detail.status === "ok" && detail.reason === "startup" && !isTyping) {
+        applyTheme(EL.Store.getState().settings.theme);
+        navigate(currentView);
+        toast("已从云端同步最新进度", "success");
+      }
+    });
+
     navigate("dashboard");
+
+    if (EL.Store.SyncAdapter.isConfigured()) {
+      EL.Store.SyncAdapter.syncNow({ reason: "startup" }).catch((err) => {
+        toast(`启动同步失败：${err.message}`, "danger");
+      });
+    }
   }
 
   document.addEventListener("DOMContentLoaded", bootstrap);

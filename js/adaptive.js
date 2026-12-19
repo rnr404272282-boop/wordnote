@@ -92,6 +92,7 @@
 
       const oldScore = finiteOr(profile.vocabScore, 28);
       profile.vocabScore = round1(clamp(oldScore + delta, 0, 100));
+      profile.scoresUpdatedAt = Date.now();
 
       // 2. SM-2 Spaced Repetition
       let nextReviewText = "明天";
@@ -163,6 +164,7 @@
       const delta = round1(clamp(rawDelta, -3, 3));
       const oldScore = finiteOr(profile.outputScore, 25);
       profile.outputScore = round1(clamp(oldScore + delta, 0, 100));
+      profile.scoresUpdatedAt = Date.now();
 
       // Record corrections into weakTags
       const corrections = Array.isArray(feedback && feedback.corrections) ? feedback.corrections : [];
@@ -203,6 +205,7 @@
 
       if (verifiedUsed.length > 0 && score >= 60) {
         profile.vocabScore = round1(clamp(finiteOr(profile.vocabScore, 28) + 0.5, 0, 100));
+        profile.scoresUpdatedAt = Date.now();
       }
 
       EL.Store.recordStudyActivity(false);
@@ -237,13 +240,21 @@
         }
       }
       profile.weakTags[k] = existing;
+      const tb = EL.Store.getState().tombstones;
+      if (tb && tb.weakTags && tb.weakTags[k] && existing.lastSeenAt > tb.weakTags[k]) {
+        delete tb.weakTags[k];
+      }
       if (!skipSave) EL.Store.save();
     },
 
     async removeWeakTag(key) {
-      const profile = EL.Store.getState().profile;
+      const state = EL.Store.getState();
+      const profile = state.profile;
       if (profile.weakTags[key]) {
         delete profile.weakTags[key];
+        if (state.tombstones && state.tombstones.weakTags) {
+          state.tombstones.weakTags[key] = Date.now();
+        }
         await EL.Store.save();
       }
     },
@@ -251,18 +262,26 @@
     addMemoryNote(note, skipSave) {
       const clean = String(note || "").trim().slice(0, 120);
       if (!clean) return;
-      const notes = EL.Store.getState().profile.memoryNotes;
+      const state = EL.Store.getState();
+      const notes = state.profile.memoryNotes;
       const idx = notes.indexOf(clean);
       if (idx !== -1) notes.splice(idx, 1);
       notes.push(clean);
       if (notes.length > 8) notes.splice(0, notes.length - 8);
+      if (state.tombstones && state.tombstones.memoryNotes && state.tombstones.memoryNotes[clean]) {
+        delete state.tombstones.memoryNotes[clean];
+      }
       if (!skipSave) EL.Store.save();
     },
 
     async removeMemoryNote(index) {
-      const notes = EL.Store.getState().profile.memoryNotes;
+      const state = EL.Store.getState();
+      const notes = state.profile.memoryNotes;
       if (index >= 0 && index < notes.length) {
-        notes.splice(index, 1);
+        const [removed] = notes.splice(index, 1);
+        if (removed && state.tombstones && state.tombstones.memoryNotes) {
+          state.tombstones.memoryNotes[removed] = Date.now();
+        }
         await EL.Store.save();
       }
     },

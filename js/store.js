@@ -8,6 +8,17 @@
   const STORE_NAME = "kv";
   const STATE_KEY = "app_state";
   const LS_FALLBACK_KEY = "english_learner_state_v1";
+  const TOMBSTONE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+  const SYNCED_SETTING_KEYS = [
+    "apiBaseUrl",
+    "model",
+    "apiKey",
+    "accent",
+    "speechRate",
+    "dailyNewGoal",
+    "theme"
+  ];
+  const TOMBSTONE_BUCKETS = ["words", "articles", "sentenceLogs", "weakTags", "memoryNotes"];
 
   EL.escapeHtml = function escapeHtml(str) {
     return String(str == null ? "" : str)
@@ -26,6 +37,16 @@
     return `${y}-${m}-${day}`;
   };
 
+  function emptyTombstones() {
+    return {
+      words: {},
+      articles: {},
+      sentenceLogs: {},
+      weakTags: {},
+      memoryNotes: {}
+    };
+  }
+
   function defaultState() {
     return {
       schemaVersion: 1,
@@ -37,8 +58,11 @@
         speechRate: 1.0,
         dailyNewGoal: 6,
         theme: "light",
+        updatedAt: 0,
         sync: {
           provider: "none",
+          workerUrl: "",
+          syncToken: "",
           gistId: "",
           lastSyncAt: 0
         }
@@ -49,22 +73,34 @@
         outputScore: 25,
         vocabStreak: 0,
         vocabWrongStreak: 0,
+        scoresUpdatedAt: 0,
         streakDays: 0,
         lastStudyDate: "",
         todayLearnedCount: 0,
         todayDate: EL.todayStr(),
+        streakUpdatedAt: 0,
         weakTags: {},
         memoryNotes: []
       },
       words: {},
       articles: [],
-      sentenceLogs: []
+      sentenceLogs: [],
+      tombstones: emptyTombstones()
     };
   }
 
   let state = defaultState();
   let dbInstance = null;
   let storageWarned = false;
+  let pushTimer = null;
+  let syncInFlight = false;
+  let syncPending = false;
+  const syncStatus = {
+    state: "idle", // "idle" | "syncing" | "ok" | "error"
+    message: "",
+    lastSyncAt: 0,
+    lastError: ""
+  };
 
   function parseFinite(val) {
     if (val === null || val === undefined || val === "" || typeof val === "boolean") return NaN;
@@ -134,6 +170,23 @@
     });
   }
 
+  function normalizeTombstones(raw) {
+    const out = emptyTombstones();
+    if (!raw || typeof raw !== "object") return out;
+    const cutoff = Date.now() - TOMBSTONE_TTL_MS;
+    TOMBSTONE_BUCKETS.forEach((bucket) => {
+      const src = raw[bucket];
+      if (!src || typeof src !== "object") return;
+      Object.keys(src).forEach((k) => {
+        const ts = Math.floor(finiteOr(src[k], 0));
+        if (ts > 0 && ts >= cutoff) {
+          out[bucket][k] = ts;
+        }
+      });
+    });
+    return out;
+  }
+
   function normalizeState(raw) {
     const base = defaultState();
     if (!raw || typeof raw !== "object") return base;
@@ -143,9 +196,14 @@
       profile: Object.assign({}, base.profile, raw.profile || {}),
       words: raw.words && typeof raw.words === "object" ? raw.words : {},
       articles: Array.isArray(raw.articles) ? raw.articles : [],
-      sentenceLogs: Array.isArray(raw.sentenceLogs) ? raw.sentenceLogs : []
+      sentenceLogs: Array.isArray(raw.sentenceLogs) ? raw.sentenceLogs : [],
+      tombstones: normalizeTombstones(raw.tombstones)
     };
     merged.settings.sync = Object.assign({}, base.settings.sync, (raw.settings && raw.settings.sync) || {});
+    merged.settings.sync.workerUrl = String(merged.settings.sync.workerUrl || "").trim();
+    merged.settings.sync.syncToken = String(merged.settings.sync.syncToken || "").trim();
+    merged.settings.sync.lastSyncAt = Math.max(0, Math.floor(finiteOr(merged.settings.sync.lastSyncAt, 0)));
+    merged.settings.updatedAt = Math.max(0, Math.floor(finiteOr(merged.settings.updatedAt, 0)));
     merged.settings.speechRate = clampNum(merged.settings.speechRate, 0.7, 1.2, 1.0);
     merged.settings.dailyNewGoal = Math.round(clampNum(merged.settings.dailyNewGoal, 2, 10, 6));
     merged.profile.vocabScore = clampNum(merged.profile.vocabScore, 0, 100, 28);
@@ -153,8 +211,10 @@
     merged.profile.outputScore = clampNum(merged.profile.outputScore, 0, 100, 25);
     merged.profile.vocabStreak = Math.max(0, Math.floor(finiteOr(merged.profile.vocabStreak, 0)));
     merged.profile.vocabWrongStreak = Math.max(0, Math.floor(finiteOr(merged.profile.vocabWrongStreak, 0)));
+    merged.profile.scoresUpdatedAt = Math.max(0, Math.floor(finiteOr(merged.profile.scoresUpdatedAt, 0)));
     merged.profile.streakDays = Math.max(0, Math.floor(finiteOr(merged.profile.streakDays, 0)));
     merged.profile.todayLearnedCount = Math.max(0, Math.floor(finiteOr(merged.profile.todayLearnedCount, 0)));
+    merged.profile.streakUpdatedAt = Math.max(0, Math.floor(finiteOr(merged.profile.streakUpdatedAt, 0)));
 
     const rawTags =
       raw.profile && raw.profile.weakTags && typeof raw.profile.weakTags === "object"
@@ -191,7 +251,202 @@
     return JSON.parse(JSON.stringify(obj));
   }
 
-  async function persistState() {
+  function mergeStates(localRaw, remoteRaw) {
+    const local = normalizeState(cloneState(localRaw));
+    const remote = normalizeState(cloneState(remoteRaw));
+    const cutoff = Date.now() - TOMBSTONE_TTL_MS;
+
+    // 1. Merge tombstones (max timestamp, pruned to 30 days)
+    const tombstones = emptyTombstones();
+    TOMBSTONE_BUCKETS.forEach((bucket) => {
+      const keys = new Set([
+        ...Object.keys(local.tombstones[bucket] || {}),
+        ...Object.keys(remote.tombstones[bucket] || {})
+      ]);
+      keys.forEach((k) => {
+        const ts = Math.max(
+          Math.floor(finiteOr(local.tombstones[bucket][k], 0)),
+          Math.floor(finiteOr(remote.tombstones[bucket][k], 0))
+        );
+        if (ts > 0 && ts >= cutoff) {
+          tombstones[bucket][k] = ts;
+        }
+      });
+    });
+
+    // 2. Merge words (LWW + tombstones)
+    const words = {};
+    const wordKeys = new Set([...Object.keys(local.words || {}), ...Object.keys(remote.words || {})]);
+    wordKeys.forEach((k) => {
+      const l = local.words[k];
+      const r = remote.words[k];
+      let chosen = null;
+      if (l && !r) chosen = l;
+      else if (r && !l) chosen = r;
+      else if (l && r) chosen = (r.updatedAt || 0) >= (l.updatedAt || 0) ? r : l;
+      if (!chosen) return;
+      const itemTs = Math.floor(finiteOr(chosen.updatedAt, 0));
+      const delTs = tombstones.words[k] || 0;
+      if (delTs > 0 && delTs >= itemTs) return;
+      if (delTs > 0 && itemTs > delTs) delete tombstones.words[k];
+      words[k] = chosen;
+    });
+
+    // 3. Merge articles & sentenceLogs (LWW by id + tombstones)
+    function mergeCollectionById(localList, remoteList, bucket, cap) {
+      const map = new Map();
+      localList.concat(remoteList).forEach((item) => {
+        if (!item || !item.id) return;
+        const prev = map.get(item.id);
+        if (!prev || (item.updatedAt || 0) >= (prev.updatedAt || 0)) {
+          map.set(item.id, item);
+        }
+      });
+      const kept = [];
+      map.forEach((item, id) => {
+        const itemTs = Math.floor(finiteOr(item.updatedAt || item.createdAt, 0));
+        const delTs = tombstones[bucket][id] || 0;
+        if (delTs > 0 && delTs >= itemTs) return;
+        if (delTs > 0 && itemTs > delTs) delete tombstones[bucket][id];
+        kept.push(item);
+      });
+      return kept.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).slice(0, cap);
+    }
+
+    const articles = mergeCollectionById(local.articles, remote.articles, "articles", 40);
+    const sentenceLogs = mergeCollectionById(local.sentenceLogs, remote.sentenceLogs, "sentenceLogs", 80);
+
+    // 4. Merge profile scores (scoresUpdatedAt LWW)
+    const profile = cloneState(local.profile);
+    const lScoreTs = local.profile.scoresUpdatedAt || 0;
+    const rScoreTs = remote.profile.scoresUpdatedAt || 0;
+    if (rScoreTs > lScoreTs) {
+      profile.vocabScore = remote.profile.vocabScore;
+      profile.grammarScore = remote.profile.grammarScore;
+      profile.outputScore = remote.profile.outputScore;
+      profile.vocabStreak = remote.profile.vocabStreak;
+      profile.vocabWrongStreak = remote.profile.vocabWrongStreak;
+      profile.scoresUpdatedAt = rScoreTs;
+    }
+
+    // 5. Merge streak & today count (later date wins; equal date takes max)
+    const lLast = String(local.profile.lastStudyDate || "");
+    const rLast = String(remote.profile.lastStudyDate || "");
+    if (rLast > lLast) {
+      profile.lastStudyDate = rLast;
+      profile.streakDays = remote.profile.streakDays;
+    } else if (rLast === lLast) {
+      profile.streakDays = Math.max(local.profile.streakDays || 0, remote.profile.streakDays || 0);
+    }
+
+    const lToday = String(local.profile.todayDate || "");
+    const rToday = String(remote.profile.todayDate || "");
+    if (rToday > lToday) {
+      profile.todayDate = rToday;
+      profile.todayLearnedCount = remote.profile.todayLearnedCount;
+    } else if (rToday === lToday) {
+      profile.todayLearnedCount = Math.max(
+        local.profile.todayLearnedCount || 0,
+        remote.profile.todayLearnedCount || 0
+      );
+    }
+    profile.streakUpdatedAt = Math.max(local.profile.streakUpdatedAt || 0, remote.profile.streakUpdatedAt || 0);
+
+    // 6. Merge weakTags (respect tombstones)
+    const weakTags = {};
+    const tagKeys = new Set([
+      ...Object.keys(local.profile.weakTags || {}),
+      ...Object.keys(remote.profile.weakTags || {})
+    ]);
+    tagKeys.forEach((tagKey) => {
+      const lTag = local.profile.weakTags[tagKey];
+      const rTag = remote.profile.weakTags[tagKey];
+      let mergedTag = null;
+      if (lTag && !rTag) {
+        mergedTag = cloneState(lTag);
+      } else if (rTag && !lTag) {
+        mergedTag = cloneState(rTag);
+      } else if (lTag && rTag) {
+        const newer = (rTag.lastSeenAt || 0) >= (lTag.lastSeenAt || 0) ? rTag : lTag;
+        const mergedEx = Array.from(new Set([...(lTag.examples || []), ...(rTag.examples || [])]));
+        mergedTag = {
+          label: newer.label || tagKey,
+          count: Math.max(lTag.count || 0, rTag.count || 0),
+          examples: mergedEx.slice(-5),
+          lastSeenAt: Math.max(lTag.lastSeenAt || 0, rTag.lastSeenAt || 0)
+        };
+      }
+      if (!mergedTag) return;
+      const delTs = tombstones.weakTags[tagKey] || 0;
+      if (delTs > 0 && delTs >= (mergedTag.lastSeenAt || 0)) return;
+      if (delTs > 0 && (mergedTag.lastSeenAt || 0) > delTs) delete tombstones.weakTags[tagKey];
+      weakTags[tagKey] = mergedTag;
+    });
+    profile.weakTags = weakTags;
+
+    // 7. Merge memoryNotes (union, filter tombstones, keep last 8)
+    const noteSet = new Set([
+      ...(local.profile.memoryNotes || []),
+      ...(remote.profile.memoryNotes || [])
+    ]);
+    profile.memoryNotes = Array.from(noteSet)
+      .filter((note) => !(tombstones.memoryNotes[note] > 0))
+      .slice(-8);
+
+    // 8. Merge synced settings subset; always preserve device-local settings.sync
+    const settings = cloneState(local.settings);
+    const lSetTs = local.settings.updatedAt || 0;
+    const rSetTs = remote.settings.updatedAt || 0;
+    if (rSetTs > lSetTs) {
+      SYNCED_SETTING_KEYS.forEach((k) => {
+        settings[k] = remote.settings[k];
+      });
+      settings.updatedAt = rSetTs;
+    } else if (rSetTs === lSetTs && remote.settings.apiKey && !settings.apiKey) {
+      settings.apiKey = remote.settings.apiKey;
+    }
+    settings.sync = cloneState(local.settings.sync);
+
+    return {
+      schemaVersion: 1,
+      settings,
+      profile,
+      words,
+      articles,
+      sentenceLogs,
+      tombstones
+    };
+  }
+
+  function buildCloudPayload() {
+    const copy = cloneState(state);
+    // Keep synced settings (including apiKey per user choice); strip device-local sync config
+    copy.settings.sync = {
+      provider: "none",
+      workerUrl: "",
+      syncToken: "",
+      gistId: "",
+      lastSyncAt: 0
+    };
+    return copy;
+  }
+
+  function resolveWorkerEndpoint(workerUrl) {
+    const clean = String(workerUrl || "").trim().replace(/\/+$/, "");
+    if (!clean) return "";
+    if (/\/state$/i.test(clean)) return clean;
+    return clean + "/state";
+  }
+
+  function emitSyncEvent(detail) {
+    if (typeof window !== "undefined" && typeof window.dispatchEvent === "function" && typeof CustomEvent === "function") {
+      try {
+        window.dispatchEvent(new CustomEvent("wordnote:synced", { detail }));
+      } catch (_) {}
+    }
+  }
+
+  async function persistState(opts) {
     const snapshot = cloneState(state);
     let idbOk = false;
     let lsOk = false;
@@ -212,13 +467,16 @@
       // Both storage layers checked below
     }
     if (!idbOk && !lsOk) {
-      console.warn("[LexiFlow] 本地持久化失败：IndexedDB 与 localStorage 均不可写，当前进度仅保存在本次会话。");
+      console.warn("[WordNote] 本地持久化失败：IndexedDB 与 localStorage 均不可写，当前进度仅保存在本次会话。");
       if (!storageWarned && EL.App && typeof EL.App.toast === "function") {
         storageWarned = true;
         EL.App.toast("本地存储不可用，当前进度仅保留在本次页面会话中", "warn");
       }
     } else {
       storageWarned = false;
+    }
+    if (!(opts && opts.skipSync) && EL.Store && EL.Store.SyncAdapter) {
+      EL.Store.SyncAdapter.schedulePush();
     }
   }
 
@@ -281,7 +539,8 @@
       }
 
       state = normalizeState(loaded);
-      await persistState();
+      syncStatus.lastSyncAt = state.settings.sync.lastSyncAt || 0;
+      await persistState({ skipSync: true });
       return state;
     },
 
@@ -294,25 +553,43 @@
     },
 
     async updateSettings(partial) {
-      state.settings = Object.assign({}, state.settings, partial || {});
-      await persistState();
+      const patch = partial || {};
+      const touchesSynced = SYNCED_SETTING_KEYS.some((k) => k in patch);
+      if (patch.sync) {
+        const mergedSync = Object.assign({}, state.settings.sync, patch.sync);
+        const rest = Object.assign({}, patch);
+        delete rest.sync;
+        state.settings = Object.assign({}, state.settings, rest, { sync: mergedSync });
+      } else {
+        state.settings = Object.assign({}, state.settings, patch);
+      }
+      if (touchesSynced) {
+        state.settings.updatedAt = Date.now();
+      }
+      await persistState({ skipSync: !touchesSynced });
       return state.settings;
     },
 
     async upsertWord(wordObj, opts) {
       const options = opts || {};
-      const isNew = !state.words[normalizeWordKey(wordObj.key || wordObj.word)];
+      const k = normalizeWordKey(wordObj.key || wordObj.word);
+      const isNew = !state.words[k];
       const rec = normalizeWordRecord(wordObj);
       if (!rec) return null;
       state.words[rec.key] = rec;
+      if (state.tombstones && state.tombstones.words[rec.key] && rec.updatedAt > state.tombstones.words[rec.key]) {
+        delete state.tombstones.words[rec.key];
+      }
 
       const today = EL.todayStr();
       if (state.profile.todayDate !== today) {
         state.profile.todayDate = today;
         state.profile.todayLearnedCount = 0;
+        state.profile.streakUpdatedAt = Date.now();
       }
       if (isNew && !options.silent) {
         state.profile.todayLearnedCount += 1;
+        state.profile.streakUpdatedAt = Date.now();
         this.recordStudyActivity(false);
       }
       if (!options.deferSave) {
@@ -329,6 +606,8 @@
       const k = normalizeWordKey(key);
       if (state.words[k]) {
         delete state.words[k];
+        state.tombstones = state.tombstones || emptyTombstones();
+        state.tombstones.words[k] = Date.now();
         await persistState();
       }
     },
@@ -381,6 +660,10 @@
 
     async deleteArticle(id) {
       state.articles = state.articles.filter((a) => a.id !== id);
+      if (id) {
+        state.tombstones = state.tombstones || emptyTombstones();
+        state.tombstones.articles[id] = Date.now();
+      }
       await persistState();
     },
 
@@ -409,6 +692,7 @@
         const yStr = EL.todayStr(yesterday);
         state.profile.streakDays = last === yStr ? (state.profile.streakDays || 0) + 1 : 1;
         state.profile.lastStudyDate = today;
+        state.profile.streakUpdatedAt = Date.now();
       }
       if (shouldSave !== false) {
         persistState();
@@ -417,8 +701,14 @@
 
     exportJSON(includeApiKey) {
       const copy = cloneState(state);
-      if (!includeApiKey && copy.settings) {
-        copy.settings.apiKey = "";
+      if (copy.settings) {
+        if (!includeApiKey) {
+          copy.settings.apiKey = "";
+        }
+        if (copy.settings.sync) {
+          copy.settings.sync.syncToken = "";
+          copy.settings.sync.workerUrl = "";
+        }
       }
       return JSON.stringify(copy, null, 2);
     },
@@ -431,77 +721,33 @@
 
       if (mode === "overwrite") {
         const oldKey = state.settings.apiKey;
+        const oldSync = cloneState(state.settings.sync);
         state = normalizeState(parsed);
         if (!state.settings.apiKey && oldKey) {
           state.settings.apiKey = oldKey;
         }
-        await persistState();
+        state.settings.sync = oldSync;
+        await persistState({ skipSync: true });
         return { mode: "overwrite", wordCount: Object.keys(state.words).length };
       }
 
-      // Default: Last-Write-Wins merge
-      const incoming = normalizeState(parsed);
-      Object.keys(incoming.words).forEach((k) => {
-        const inc = incoming.words[k];
-        const cur = state.words[k];
-        if (!cur || (inc.updatedAt || 0) >= (cur.updatedAt || 0)) {
-          state.words[k] = inc;
-        }
-      });
-
-      const artMap = new Map();
-      state.articles.concat(incoming.articles).forEach((a) => {
-        if (a && a.id) {
-          const prev = artMap.get(a.id);
-          if (!prev || (a.updatedAt || 0) >= (prev.updatedAt || 0)) artMap.set(a.id, a);
-        }
-      });
-      state.articles = Array.from(artMap.values())
-        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
-        .slice(0, 40);
-
-      const logMap = new Map();
-      state.sentenceLogs.concat(incoming.sentenceLogs).forEach((l) => {
-        if (l && l.id) {
-          const prev = logMap.get(l.id);
-          if (!prev || (l.updatedAt || 0) >= (prev.updatedAt || 0)) logMap.set(l.id, l);
-        }
-      });
-      state.sentenceLogs = Array.from(logMap.values())
-        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
-        .slice(0, 80);
-
-      // Merge weakTags
-      Object.keys(incoming.profile.weakTags || {}).forEach((tagKey) => {
-        const incTag = incoming.profile.weakTags[tagKey];
-        const curTag = state.profile.weakTags[tagKey];
-        if (!curTag) {
-          state.profile.weakTags[tagKey] = incTag;
-        } else {
-          curTag.count = Math.max(curTag.count || 0, incTag.count || 0);
-          curTag.lastSeenAt = Math.max(curTag.lastSeenAt || 0, incTag.lastSeenAt || 0);
-          const mergedEx = Array.from(new Set([...(curTag.examples || []), ...(incTag.examples || [])]));
-          curTag.examples = mergedEx.slice(-5);
-        }
-      });
-
-      // Merge memoryNotes
-      const noteSet = new Set([...(state.profile.memoryNotes || []), ...(incoming.profile.memoryNotes || [])]);
-      state.profile.memoryNotes = Array.from(noteSet).slice(-8);
-
-      if (incoming.settings.apiKey && !state.settings.apiKey) {
-        state.settings.apiKey = incoming.settings.apiKey;
-      }
-
-      await persistState();
+      // Unified merge engine (same rules as cloud WebDAV sync)
+      state = mergeStates(state, parsed);
+      await persistState({ skipSync: true });
       return { mode: "merge", wordCount: Object.keys(state.words).length };
     },
 
     async clearAll() {
-      const preservedKey = "";
+      if (pushTimer) {
+        clearTimeout(pushTimer);
+        pushTimer = null;
+      }
       state = defaultState();
-      state.settings.apiKey = preservedKey;
-      await persistState();
+      syncStatus.state = "idle";
+      syncStatus.message = "";
+      syncStatus.lastSyncAt = 0;
+      syncStatus.lastError = "";
+      await persistState({ skipSync: true });
     },
 
     async loadSampleData() {
@@ -628,14 +874,167 @@
       return samples.length;
     },
 
-    // Pre-wired SyncAdapter stub for Phase 3 zero-cost GitHub Gist sync
+    // Cloud sync adapter (v1.1.0): Jianguoyun WebDAV via Cloudflare Worker proxy
     SyncAdapter: {
-      provider: "github-gist-stub",
-      async push() {
-        throw new Error("云同步将在 Phase 3（GitHub Gist）启用，当前请使用 JSON 导入/导出备份。");
+      provider: "webdav-proxy",
+
+      isConfigured(overrideSync) {
+        const cfg = Object.assign({}, state.settings.sync, overrideSync || {});
+        return cfg.provider === "webdav-proxy" && Boolean(cfg.workerUrl && cfg.syncToken);
       },
-      async pull() {
-        throw new Error("云同步将在 Phase 3（GitHub Gist）启用，当前请使用 JSON 导入/导出备份。");
+
+      getStatus() {
+        return Object.assign({}, syncStatus);
+      },
+
+      async pull(overrideSync) {
+        const cfg = Object.assign({}, state.settings.sync, overrideSync || {});
+        const endpoint = resolveWorkerEndpoint(cfg.workerUrl);
+        if (!endpoint || !cfg.syncToken) {
+          throw new Error("请先填写同步代理地址与同步口令");
+        }
+        let res;
+        try {
+          res = await fetch(endpoint, {
+            method: "GET",
+            headers: { Authorization: `Bearer ${cfg.syncToken}` }
+          });
+        } catch (_) {
+          throw new Error("无法连接同步代理，请检查代理地址与网络");
+        }
+        const raw = await res.text();
+        let data = null;
+        try {
+          data = JSON.parse(raw);
+        } catch (_) {}
+
+        if (res.status === 404 && (!data || data.code === "REMOTE_EMPTY")) {
+          return { empty: true, data: null };
+        }
+        if (res.status === 401) {
+          throw new Error("同步口令错误 (401)");
+        }
+        if (!res.ok) {
+          const msg = (data && data.error) || raw.slice(0, 160) || `HTTP ${res.status}`;
+          throw new Error(`拉取失败 (${res.status})：${msg}`);
+        }
+        if (!data || typeof data !== "object" || !data.words || !data.profile) {
+          throw new Error("云端数据格式异常，未找到有效的 words / profile");
+        }
+        return { empty: false, data };
+      },
+
+      async push(payload, overrideSync) {
+        const cfg = Object.assign({}, state.settings.sync, overrideSync || {});
+        const endpoint = resolveWorkerEndpoint(cfg.workerUrl);
+        if (!endpoint || !cfg.syncToken) {
+          throw new Error("请先填写同步代理地址与同步口令");
+        }
+        const body = payload || buildCloudPayload();
+        let res;
+        try {
+          res = await fetch(endpoint, {
+            method: "PUT",
+            headers: {
+              "Content-Type": "application/json; charset=utf-8",
+              Authorization: `Bearer ${cfg.syncToken}`
+            },
+            body: JSON.stringify(body)
+          });
+        } catch (_) {
+          throw new Error("无法连接同步代理，请检查代理地址与网络");
+        }
+        const raw = await res.text();
+        let data = null;
+        try {
+          data = JSON.parse(raw);
+        } catch (_) {}
+
+        if (res.status === 401) {
+          throw new Error("同步口令错误 (401)");
+        }
+        if (!res.ok) {
+          const msg = (data && data.error) || raw.slice(0, 160) || `HTTP ${res.status}`;
+          throw new Error(`上传失败 (${res.status})：${msg}`);
+        }
+        return { ok: true, updatedAt: (data && data.updatedAt) || Date.now() };
+      },
+
+      async testConnection(overrideSync) {
+        const started = Date.now();
+        const res = await this.pull(overrideSync);
+        return { ok: true, remoteEmpty: res.empty, latencyMs: Date.now() - started };
+      },
+
+      async syncNow(opts) {
+        const options = opts || {};
+        if (!this.isConfigured()) {
+          throw new Error("尚未启用或配置云同步");
+        }
+        if (syncInFlight) {
+          syncPending = true;
+          return { skipped: true };
+        }
+        syncInFlight = true;
+        syncStatus.state = "syncing";
+        syncStatus.message = "同步中...";
+        syncStatus.lastError = "";
+        emitSyncEvent({ status: "syncing", reason: options.reason || "manual" });
+
+        try {
+          const pulled = await this.pull();
+          let remoteInitialized = false;
+          if (!pulled.empty && pulled.data) {
+            state = mergeStates(state, pulled.data);
+            await persistState({ skipSync: true });
+          } else {
+            remoteInitialized = true;
+          }
+          await this.push(buildCloudPayload());
+          const now = Date.now();
+          state.settings.sync.lastSyncAt = now;
+          await persistState({ skipSync: true });
+
+          syncStatus.state = "ok";
+          syncStatus.message = "已同步";
+          syncStatus.lastSyncAt = now;
+          syncStatus.lastError = "";
+          const result = {
+            ok: true,
+            lastSyncAt: now,
+            wordCount: Object.keys(state.words).length,
+            remoteInitialized,
+            reason: options.reason || "manual"
+          };
+          emitSyncEvent(Object.assign({ status: "ok" }, result));
+          return result;
+        } catch (err) {
+          syncStatus.state = "error";
+          syncStatus.lastError = err.message || "同步失败";
+          syncStatus.message = syncStatus.lastError;
+          emitSyncEvent({ status: "error", error: syncStatus.lastError, reason: options.reason || "manual" });
+          throw err;
+        } finally {
+          syncInFlight = false;
+          if (syncPending) {
+            syncPending = false;
+            this.schedulePush();
+          }
+        }
+      },
+
+      schedulePush() {
+        if (!this.isConfigured()) return;
+        if (pushTimer) clearTimeout(pushTimer);
+        pushTimer = setTimeout(() => {
+          pushTimer = null;
+          if (!this.isConfigured()) return;
+          this.syncNow({ reason: "auto" }).catch((err) => {
+            if (EL.App && typeof EL.App.toast === "function") {
+              EL.App.toast(`自动同步失败：${err.message}`, "danger");
+            }
+          });
+        }, 2500);
       }
     }
   };
