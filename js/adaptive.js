@@ -12,6 +12,9 @@
     { min: 91, max: 100, level: "C2", label: "C2 精通", desc: "接近母语者的自然地道表达" }
   ];
 
+  const CEFR_RANK = { A1: 0, A2: 1, B1: 2, B2: 3, C1: 4, C2: 5 };
+  const BAND_DAMP = { A1: 1.0, A2: 0.85, B1: 0.65, B2: 0.45, C1: 0.3, C2: 0.2 };
+
   function clamp(val, min, max) {
     return Math.max(min, Math.min(max, val));
   }
@@ -74,23 +77,64 @@
       const qualityMap = { easy: 5, good: 4, hard: 3, again: 1 };
       const q = qualityMap[outcome] || 3;
 
-      // 1. Dynamic Vocab Difficulty Score
-      let delta = 0;
+      // 1. Dynamic Vocab Difficulty Score (v1.2.1 anti-inflation rules)
+      const oldScore = finiteOr(profile.vocabScore, 28);
+      const userBand = this.scoreToCEFR(oldScore).level;
+      const userRank = CEFR_RANK[userBand];
+      const wordStatusBefore = word ? word.status : null;
+      const wordCefrRaw = word && typeof word.cefr === "string" ? word.cefr.trim().toUpperCase() : "";
+      const hasWordRank = Object.prototype.hasOwnProperty.call(CEFR_RANK, wordCefrRaw);
+      const wordRank = hasWordRank ? CEFR_RANK[wordCefrRaw] : null;
+
+      let baseDelta = 0;
       if (outcome === "easy" || outcome === "good") {
         profile.vocabStreak = (profile.vocabStreak || 0) + 1;
         profile.vocabWrongStreak = 0;
-        delta = profile.vocabStreak >= 3 ? 2.5 : outcome === "easy" ? 2.0 : 1.5;
+        baseDelta = outcome === "easy" ? 0.7 : 0.5;
+        if (profile.vocabStreak >= 5) baseDelta += 0.1;
       } else if (outcome === "hard") {
         profile.vocabStreak = 0;
         profile.vocabWrongStreak = 0;
-        delta = 0.3;
+        baseDelta = 0.1;
       } else {
         profile.vocabStreak = 0;
         profile.vocabWrongStreak = (profile.vocabWrongStreak || 0) + 1;
-        delta = profile.vocabWrongStreak >= 2 ? -3.5 : -2.5;
+        baseDelta = profile.vocabWrongStreak >= 3 ? -1.1 : -0.8;
       }
 
-      const oldScore = finiteOr(profile.vocabScore, 28);
+      let diffMult = 1.0;
+      if (outcome !== "again") {
+        if (!hasWordRank) {
+          diffMult = 0.5;
+        } else {
+          const gap = wordRank - userRank;
+          if (gap <= -2) diffMult = 0.1;
+          else if (gap === -1) diffMult = 0.35;
+          else if (gap === 0) diffMult = 0.7;
+          else if (gap === 1) diffMult = 1.0;
+          else diffMult = 1.2;
+        }
+      } else {
+        if (!hasWordRank) {
+          diffMult = 1.0;
+        } else {
+          const gap = wordRank - userRank;
+          if (gap <= -1) diffMult = 1.2;
+          else if (gap === 0) diffMult = 1.0;
+          else diffMult = 0.5;
+        }
+      }
+
+      let delta = 0;
+      if (baseDelta > 0) {
+        const bandDamp = Object.prototype.hasOwnProperty.call(BAND_DAMP, userBand) ? BAND_DAMP[userBand] : 0.5;
+        const practiceMult = options.isFreePractice === true ? 0.25 : 1.0;
+        const masteredMult = wordStatusBefore === "mastered" ? 0.2 : 1.0;
+        delta = round1(baseDelta * diffMult * bandDamp * practiceMult * masteredMult);
+      } else {
+        delta = round1(baseDelta * diffMult);
+      }
+
       profile.vocabScore = round1(clamp(oldScore + delta, 0, 100));
       profile.scoresUpdatedAt = Date.now();
 

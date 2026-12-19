@@ -738,7 +738,11 @@
 
     try {
       const profile = EL.Store.getState().profile;
-      const beforeScore = Number.isFinite(Number(profile.vocabScore)) ? Number(profile.vocabScore) : 28;
+      const beforeRaw = profile.vocabScore;
+      const beforeScore =
+        beforeRaw !== null && beforeRaw !== undefined && beforeRaw !== "" && typeof beforeRaw !== "boolean" && Number.isFinite(Number(beforeRaw))
+          ? Number(beforeRaw)
+          : 28;
       const beforeLevel = EL.Adaptive.scoreToCEFR(beforeScore).level;
 
       let firstTryCorrectCount = 0;
@@ -774,12 +778,26 @@
           );
           if (saved && saved.key) finalKey = saved.key;
         }
-        await EL.Adaptive.recordVocabResult(finalKey, outcome);
+        await EL.Adaptive.recordVocabResult(finalKey, outcome, { isFreePractice: Boolean(session.isFreePractice) });
         settledKeys.push(finalKey);
       }
 
-      const afterScoreRaw = Number(EL.Store.getState().profile.vocabScore);
-      const afterScore = Number.isFinite(afterScoreRaw) ? afterScoreRaw : beforeScore;
+      const afterRawVal = EL.Store.getState().profile.vocabScore;
+      const rawAfterScore =
+        afterRawVal !== null && afterRawVal !== undefined && afterRawVal !== "" && typeof afterRawVal !== "boolean" && Number.isFinite(Number(afterRawVal))
+          ? Number(afterRawVal)
+          : beforeScore;
+      const rawNet = rawAfterScore - beforeScore;
+      const maxGain = session.isFreePractice ? 0.5 : 2.5;
+      const minGain = -3.0;
+      const clampedNet = Math.max(minGain, Math.min(maxGain, rawNet));
+      let afterScore = rawAfterScore;
+      if (Math.abs(clampedNet - rawNet) > 1e-9) {
+        afterScore = Math.round(Math.max(0, Math.min(100, beforeScore + clampedNet)) * 10) / 10;
+        profile.vocabScore = afterScore;
+        profile.scoresUpdatedAt = Date.now();
+        await EL.Store.save();
+      }
       const afterLevel = EL.Adaptive.scoreToCEFR(afterScore).level;
       const scoreDelta = Math.round((afterScore - beforeScore) * 10) / 10;
       const accuracyPct = settledKeys.length ? Math.round((firstTryCorrectCount / settledKeys.length) * 100) : 0;
@@ -823,7 +841,7 @@
       <div class="card fc-summary">
         <div class="fc-entry-head">
           <h2 class="fc-entry-title">${summary.kind === "learn" ? "本轮学习已结算" : "本轮复习已结算"}</h2>
-          <p class="hint">词汇等级 ${levelNote} · 总作答 ${summary.totalAttempts} 次</p>
+          <p class="hint">估算等级 ${levelNote} · 总作答 ${summary.totalAttempts} 次（动态练习分，非真实词汇量测评）</p>
         </div>
 
         <div class="fc-summary-grid">

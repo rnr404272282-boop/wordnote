@@ -19,7 +19,7 @@
     settings: "设置"
   };
 
-  const APP_VERSION = "v1.2.0";
+  const APP_VERSION = "v1.2.1";
   const APP_RELEASE_DATE = "2026-12-19";
 
   function formatSyncTime(ts) {
@@ -138,28 +138,28 @@
       <div class="grid-2" style="margin-bottom:14px;">
         <div class="card">
           <div class="row-between" style="margin-bottom:8px;">
-            <strong>词汇等级</strong>
+            <strong>估算词汇等级</strong>
             <span class="cefr-badge">${EL.escapeHtml(vocabCefr.label)}</span>
           </div>
           <div class="progress-track" style="margin-bottom:6px;">
             <div class="progress-fill" style="width:${vocabCefr.score}%"></div>
           </div>
           <div class="row-between hint">
-            <span>能力值 ${vocabCefr.score}/100</span>
+            <span>动态练习分 ${vocabCefr.score}/100</span>
             <span>已学 ${allWords.length} 词 · 待复习 ${dueWords.length} 词</span>
           </div>
         </div>
 
         <div class="card">
           <div class="row-between" style="margin-bottom:8px;">
-            <strong>表达等级</strong>
+            <strong>估算表达等级</strong>
             <span class="cefr-badge cefr-badge-alt">${EL.escapeHtml(outCefr.label)}</span>
           </div>
           <div class="progress-track" style="margin-bottom:6px;">
             <div class="progress-fill progress-fill-success" style="width:${outCefr.score}%"></div>
           </div>
           <div class="row-between hint">
-            <span>能力值 ${outCefr.score}/100</span>
+            <span>动态练习分 ${outCefr.score}/100</span>
             <span>今日新增 ${todayWords.length} 词 · 累计造句 ${state.sentenceLogs.length} 次</span>
           </div>
         </div>
@@ -357,11 +357,18 @@
         </div>
         <div class="stack">
           <div class="row-between">
-            <span class="hint">手动调整当前难度起点</span>
+            <span class="hint">手动校准估算起点（参考认知词量，非真实词汇量测评）</span>
             <div class="row">
               <select id="set-cefr-seed" class="select" style="width:auto;min-height:36px;">
-                ${["A1", "A2", "B1", "B2", "C1"]
-                  .map((lv) => `<option value="${lv}" ${vocabCefr.level === lv ? "selected" : ""}>${lv}</option>`)
+                ${[
+                  { lv: "A1", desc: "A1（约 500–1k）" },
+                  { lv: "A2", desc: "A2（约 1.5k–2k）" },
+                  { lv: "B1", desc: "B1（约 3k–4k）" },
+                  { lv: "B2", desc: "B2（约 5k–6.5k）" },
+                  { lv: "C1", desc: "C1（约 8k–10k+）" },
+                  { lv: "C2", desc: "C2（约 15k+）" }
+                ]
+                  .map((item) => `<option value="${item.lv}" ${vocabCefr.level === item.lv ? "selected" : ""}>${item.desc}</option>`)
                   .join("")}
               </select>
               <button type="button" class="btn btn-sm btn-ghost" id="btn-apply-cefr">应用</button>
