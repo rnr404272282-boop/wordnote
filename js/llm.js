@@ -275,10 +275,13 @@
       };
     },
 
-    async generateWords({ topic, count }) {
+    async generateWords({ topic, count, extraExcludeWords }) {
       const learnerCtx = EL.Adaptive.buildLearnerContext({ includeExcludeWords: true });
-      const n = Math.max(2, Math.min(10, Number(count) || 6));
-      const cleanTopic = String(topic || "日常生活高频沟通").trim();
+      const n = Math.max(2, Math.min(15, Number(count) || 10));
+      const cleanTopic = String(topic || "综合日常与职场高频表达").trim();
+      const extraExclude = Array.isArray(extraExcludeWords)
+        ? extraExcludeWords.map((w) => String(w || "").trim()).filter(Boolean).slice(0, 80)
+        : [];
 
       const systemPrompt = [
         "You select practical everyday English vocabulary for a Chinese learner.",
@@ -287,13 +290,17 @@
         "Rules: pick useful words slightly above the learner's level (i+1), avoid excluded words, keep tips concrete and under 25 Chinese characters without textbook fluff."
       ].join("\n");
 
-      const userPrompt = [
+      const userPromptLines = [
         learnerCtx,
-        `Topic / Scenario: ${cleanTopic}`,
+        `Scope: ${cleanTopic}`,
         `Generate ${n} practical English words.`
-      ].join("\n");
+      ];
+      if (extraExclude.length) {
+        userPromptLines.push(`Also exclude words already queued in this session: ${extraExclude.join(", ")}.`);
+      }
 
-      const res = await chatJSON({ systemPrompt, userPrompt, temperature: 0.7, maxTokens: 1800 });
+      const maxTokens = Math.min(3200, Math.max(1600, n * 240));
+      const res = await chatJSON({ systemPrompt, userPrompt: userPromptLines.join("\n"), temperature: 0.7, maxTokens });
       if (!res || !Array.isArray(res.words) || !res.words.length) {
         throw new Error("模型未返回有效的单词列表");
       }

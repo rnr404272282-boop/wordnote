@@ -3,29 +3,26 @@
 
   const EL = (global.EL = global.EL || {});
 
-  const TOPICS = ["日常交流", "职场沟通", "旅行出行", "餐厅点单", "科技数码", "观点表达"];
   const ARTICLE_STYLES = ["日常故事", "对话", "工作邮件", "简讯"];
+  const SESSION_LS_KEY = "wordnote_active_session_v1";
+  const LEARN_GOAL_PRESETS = [15, 20, 30, 50];
+  const LEARN_GOAL_MIN = 5;
+  const LEARN_GOAL_MAX = 60;
+  const LEARN_BATCH_SIZE = 10;
   const ICON_SPEAKER =
     '<svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>';
 
   let rootEl = null;
   let activeSubTab = "learn";
 
-  // Learn state
-  let selectedTopic = "日常交流";
-  let customTopic = "";
-  let batchCount = 6;
+  // Shared flashcard session state (learn & review)
   let lastGeneratedKeys = [];
-  let isGeneratingWords = false;
-
-  // Review state
-  let reviewQueue = [];
-  let reviewIndex = 0;
-  let reviewMode = "local"; // "local" | "ai"
-  let reviewIsFreePractice = false;
-  let reviewQuestion = null;
-  let reviewAnswered = null; // null | { correct, result, chosen }
-  let isLoadingQuiz = false;
+  let activeSession = null;
+  let activeSessionRunId = 0;
+  let isLoadingFirstBatch = false;
+  let firstBatchError = "";
+  let isSettlingSession = false;
+  let flashcardKeyHandler = null;
 
   // Dictation state
   let dictPool = "today"; // "today" | "weak" | "due" | "all"
@@ -47,17 +44,242 @@
   let wbSearch = "";
   let wbFilter = "all"; // "all" | "today" | "weak" | "learning" | "mastered"
 
+  function isLocalApiUrl(url) {
+    return /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(String(url || ""));
+  }
+
+  function clampGoal(raw, fallback) {
+    const num = Math.round(Number(raw));
+    if (!Number.isFinite(num)) return fallback;
+    return Math.min(LEARN_GOAL_MAX, Math.max(LEARN_GOAL_MIN, num));
+  }
+
+  function shuffleArray(arr) {
+    const out = arr.slice();
+    for (let i = out.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = out[i];
+      out[i] = out[j];
+      out[j] = tmp;
+    }
+    return out;
+  }
+
+  function splitBatches(remaining, maxBatch) {
+    const total = Math.max(0, Math.round(Number(remaining) || 0));
+    if (total <= 0) return [];
+    const size = Math.max(2, maxBatch || LEARN_BATCH_SIZE);
+    if (total <= size + 2) return [total];
+    const batches = [];
+    let left = total;
+    while (left > size + 2) {
+      batches.push(size);
+      left -= size;
+    }
+    if (left > 0) batches.push(left);
+    return batches;
+  }
+
+  function sanitizeWordForSession(item) {
+    if (!item || typeof item !== "object") return null;
+    const word = String(item.word || "").trim();
+    const meaning = String(item.meaning || "").trim();
+    if (!word || !meaning) return null;
+    const key = String(item.key || word.toLowerCase()).trim().toLowerCase();
+    if (!key) return null;
+    return {
+      key,
+      word,
+      pos: String(item.pos || "").trim(),
+      meaning,
+      usIpa: String(item.usIpa || "").trim(),
+      ukIpa: String(item.ukIpa || "").trim(),
+      collocations: Array.isArray(item.collocations)
+        ? item.collocations.slice(0, 4).map((c) => String(c || "").trim()).filter(Boolean)
+        : [],
+      example: String(item.example || "").trim(),
+      exampleZh: String(item.exampleZh || "").trim(),
+      tip: String(item.tip || "").trim(),
+      cefr: String(item.cefr || "B1").trim(),
+      topic: String(item.topic || "综合日常").trim()
+    };
+  }
+
+  function loadSavedSession() {
+    try {
+      const raw = global.localStorage && global.localStorage.getItem(SESSION_LS_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object") return null;
+      if (parsed.kind !== "learn" && parsed.kind !== "review") return null;
+      if (!Array.isArray(parsed.words) || !Array.isArray(parsed.queue)) return null;
+      const words = parsed.words.map(sanitizeWordForSession).filter(Boolean);
+      const validKeys = new Set(words.map((w) => w.key));
+      const queue = parsed.queue.filter((k) => validKeys.has(k));
+      if (!words.length) return null;
+      const records = {};
+      words.forEach((w) => {
+        const src = parsed.records && parsed.records[w.key];
+        records[w.key] = {
+          attempts: Number.isFinite(Number(src && src.attempts)) ? Number(src.attempts) : 0,
+          wrongCount: Number.isFinite(Number(src && src.wrongCount)) ? Number(src.wrongCount) : 0,
+          firstTryCorrect: Boolean(src && src.firstTryCorrect),
+          passed: Boolean(src && src.passed),
+          lastOutcome: src && (src.lastOutcome === "good" || src.lastOutcome === "hard" || src.lastOutcome === "again")
+            ? src.lastOutcome
+            : null
+        };
+      });
+      const currentKey = parsed.currentKey && validKeys.has(parsed.currentKey) ? parsed.currentKey : (queue[0] || null);
+      return {
+        version: 1,
+        kind: parsed.kind,
+        isFreePractice: Boolean(parsed.isFreePractice),
+        targetCount: Math.max(words.length, Math.round(Number(parsed.targetCount) || words.length)),
+        batchSize: LEARN_BATCH_SIZE,
+        loadingBatch: false,
+        batchError: "",
+        words,
+        queue,
+        records,
+        currentKey,
+        currentOptions: Array.isArray(parsed.currentOptions) ? parsed.currentOptions : [],
+        recallMode: Boolean(parsed.recallMode),
+        revealed: Boolean(parsed.revealed),
+        chosenKey: typeof parsed.chosenKey === "string" ? parsed.chosenKey : null,
+        lastWasCorrect: typeof parsed.lastWasCorrect === "boolean" ? parsed.lastWasCorrect : null,
+        startedAt: Number.isFinite(Number(parsed.startedAt)) ? Number(parsed.startedAt) : Date.now(),
+        settledSummary: null
+      };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function saveSessionToStorage(session) {
+    if (!session || session.settledSummary) return;
+    try {
+      if (!global.localStorage) return;
+      const snapshot = {
+        version: 1,
+        kind: session.kind,
+        isFreePractice: Boolean(session.isFreePractice),
+        targetCount: session.targetCount,
+        batchSize: session.batchSize || LEARN_BATCH_SIZE,
+        words: session.words,
+        queue: session.queue,
+        records: session.records,
+        currentKey: session.currentKey,
+        currentOptions: session.currentOptions,
+        recallMode: Boolean(session.recallMode),
+        revealed: Boolean(session.revealed),
+        chosenKey: session.chosenKey,
+        lastWasCorrect: session.lastWasCorrect,
+        startedAt: session.startedAt
+      };
+      global.localStorage.setItem(SESSION_LS_KEY, JSON.stringify(snapshot));
+    } catch (_) {
+      console.warn("WordNote: 闪卡会话恢复信息写入失败");
+    }
+  }
+
+  function clearSavedSession() {
+    try {
+      if (global.localStorage) global.localStorage.removeItem(SESSION_LS_KEY);
+    } catch (_) {}
+  }
+
+  function getSessionStats(session) {
+    if (!session) return { answered: 0, passed: 0, reQueued: 0, remaining: 0 };
+    let answered = 0;
+    let passed = 0;
+    let reQueued = 0;
+    const keys = Object.keys(session.records || {});
+    keys.forEach((k) => {
+      const r = session.records[k];
+      if (!r) return;
+      if (r.attempts > 0) answered += 1;
+      if (r.passed) passed += 1;
+      else if (r.wrongCount > 0) reQueued += 1;
+    });
+    return {
+      answered,
+      passed,
+      reQueued,
+      remaining: session.queue.length
+    };
+  }
+
+  function buildOptionsForWord(session, wordObj) {
+    if (!wordObj) return { options: [], recallMode: true };
+    const ownMeaning = String(wordObj.meaning || "").trim().toLowerCase();
+    const seenMeanings = new Set([ownMeaning]);
+    const distractorPool = [];
+    const candidates = (session.words || []).concat(EL.Store.getAllWords() || []);
+    for (let i = 0; i < candidates.length; i += 1) {
+      const c = candidates[i];
+      if (!c || c.key === wordObj.key) continue;
+      const m = String(c.meaning || "").trim();
+      const ml = m.toLowerCase();
+      if (!m || seenMeanings.has(ml)) continue;
+      seenMeanings.add(ml);
+      distractorPool.push({ key: c.key, label: m });
+    }
+    if (!distractorPool.length) {
+      return { options: [], recallMode: true };
+    }
+    const picked = shuffleArray(distractorPool).slice(0, 3);
+    const options = shuffleArray(picked.concat([{ key: wordObj.key, label: wordObj.meaning }]));
+    return { options, recallMode: false };
+  }
+
+  function prepareCurrentCard(session) {
+    if (!session) return;
+    session.revealed = false;
+    session.chosenKey = null;
+    session.lastWasCorrect = null;
+    const nextKey = session.queue[0] || null;
+    session.currentKey = nextKey;
+    if (!nextKey) {
+      session.currentOptions = [];
+      session.recallMode = false;
+      return;
+    }
+    const wordObj = session.words.find((w) => w.key === nextKey);
+    if (!wordObj) {
+      session.queue.shift();
+      prepareCurrentCard(session);
+      return;
+    }
+    const built = buildOptionsForWord(session, wordObj);
+    session.currentOptions = built.options;
+    session.recallMode = built.recallMode;
+  }
+
   function syncQueuesWithStore() {
     lastGeneratedKeys = lastGeneratedKeys.filter((k) => Boolean(EL.Store.getWord(k)));
     selectedArticleWords = selectedArticleWords.filter((w) => Boolean(EL.Store.getWord(w)));
-    reviewQueue = reviewQueue.filter((k) => Boolean(EL.Store.getWord(k)));
-    if (reviewIndex >= reviewQueue.length) {
-      reviewQuestion = null;
-      reviewAnswered = null;
-    } else if (reviewQuestion && reviewQuestion.word && !EL.Store.getWord(reviewQuestion.word.key)) {
-      reviewQuestion = null;
-      reviewAnswered = null;
+
+    // Keep review session aligned if words were deleted or cleared in Store.
+    // Unsaved in-flight learn session words are intentionally preserved until settlement.
+    if (activeSession && activeSession.kind === "review" && !activeSession.settledSummary) {
+      const allNow = EL.Store.getAllWords();
+      if (!allNow.length) {
+        activeSession = null;
+        clearSavedSession();
+      } else {
+        const beforeLen = activeSession.queue.length;
+        activeSession.words = activeSession.words.filter((w) => Boolean(EL.Store.getWord(w.key)));
+        activeSession.queue = activeSession.queue.filter((k) => Boolean(EL.Store.getWord(k)));
+        if (activeSession.currentKey && !EL.Store.getWord(activeSession.currentKey)) {
+          prepareCurrentCard(activeSession);
+        }
+        if (activeSession.queue.length !== beforeLen) {
+          saveSessionToStorage(activeSession);
+        }
+      }
     }
+
     dictQueue = dictQueue.filter((k) => Boolean(EL.Store.getWord(k)));
     if (dictIndex >= dictQueue.length || (dictSubmitted && (!dictQueue[dictIndex] || !EL.Store.getWord(dictQueue[dictIndex])))) {
       dictSubmitted = null;
@@ -81,6 +303,13 @@
     if (dictKeyHandler) {
       document.removeEventListener("keydown", dictKeyHandler);
       dictKeyHandler = null;
+    }
+  }
+
+  function cleanupFlashcardKeys() {
+    if (flashcardKeyHandler) {
+      document.removeEventListener("keydown", flashcardKeyHandler);
+      flashcardKeyHandler = null;
     }
   }
 
@@ -155,290 +384,808 @@
     `;
   }
 
-  /* ---------------- 1. LEARN SUB-TAB ---------------- */
-  function renderLearn() {
-    const settings = EL.Store.getState().settings;
-    const goal = Number(settings.dailyNewGoal);
-    batchCount = [4, 6, 8].includes(goal) ? goal : 6;
-    const cefr = EL.Adaptive.scoreToCEFR(EL.Store.getState().profile.vocabScore);
-    const words = lastGeneratedKeys.map((k) => EL.Store.getWord(k)).filter(Boolean);
+  /* ---------------- 1 & 2. UNIFIED FLASHCARD ENGINE (LEARN & REVIEW) ---------------- */
+  function createSessionObject(kind, words, targetCount, isFreePractice) {
+    const cleanWords = [];
+    const seen = new Set();
+    (words || []).forEach((item) => {
+      const s = sanitizeWordForSession(item);
+      if (s && !seen.has(s.key)) {
+        seen.add(s.key);
+        cleanWords.push(s);
+      }
+    });
+    const records = {};
+    cleanWords.forEach((w) => {
+      records[w.key] = {
+        attempts: 0,
+        wrongCount: 0,
+        firstTryCorrect: false,
+        passed: false,
+        lastOutcome: null
+      };
+    });
+    const session = {
+      version: 1,
+      kind,
+      isFreePractice: Boolean(isFreePractice),
+      targetCount: Math.max(cleanWords.length, Math.round(Number(targetCount) || cleanWords.length)),
+      batchSize: LEARN_BATCH_SIZE,
+      loadingBatch: false,
+      batchError: "",
+      words: cleanWords,
+      queue: cleanWords.map((w) => w.key),
+      records,
+      currentKey: null,
+      currentOptions: [],
+      recallMode: false,
+      revealed: false,
+      chosenKey: null,
+      lastWasCorrect: null,
+      startedAt: Date.now(),
+      settledSummary: null
+    };
+    prepareCurrentCard(session);
+    return session;
+  }
+
+  function appendWordsToSession(session, rawItems) {
+    if (!session) return 0;
+    const existing = new Set(session.words.map((w) => w.key));
+    let added = 0;
+    (rawItems || []).forEach((item) => {
+      const s = sanitizeWordForSession(item);
+      if (!s || existing.has(s.key)) return;
+      existing.add(s.key);
+      session.words.push(s);
+      session.queue.push(s.key);
+      session.records[s.key] = {
+        attempts: 0,
+        wrongCount: 0,
+        firstTryCorrect: false,
+        passed: false,
+        lastOutcome: null
+      };
+      added += 1;
+    });
+    return added;
+  }
+
+  function updateBatchStatusDom(session) {
+    if (!rootEl || !session) return;
+    const stats = getSessionStats(session);
+    const total = Math.max(session.targetCount, session.words.length, 1);
+    const progressEl = rootEl.querySelector("#fc-progress-text");
+    if (progressEl) {
+      progressEl.textContent = `已通过 ${stats.passed} / ${total}${stats.reQueued ? ` · 待回炉 ${stats.reQueued}` : ""}`;
+    }
+    const barEl = rootEl.querySelector("#fc-progress-fill");
+    if (barEl) {
+      barEl.style.width = `${Math.min(100, Math.round((stats.passed / total) * 100))}%`;
+    }
+    const batchEl = rootEl.querySelector("#fc-batch-status");
+    if (batchEl) {
+      if (session.batchError) {
+        batchEl.innerHTML = `<div class="fc-batch-error"><span>后续批次加载失败：${EL.escapeHtml(session.batchError)}</span><button type="button" class="btn btn-sm btn-soft" id="btn-fc-retry-batch">重试加载</button></div>`;
+        const retryBtn = batchEl.querySelector("#btn-fc-retry-batch");
+        if (retryBtn) {
+          retryBtn.addEventListener("click", () => {
+            if (activeSession && !activeSession.loadingBatch) {
+              loadRemainingBatches(activeSession, ++activeSessionRunId);
+            }
+          });
+        }
+      } else if (session.loadingBatch) {
+        batchEl.innerHTML = `<span class="hint">正在准备剩余单词（已就绪 ${session.words.length} / ${session.targetCount}）</span>`;
+      } else {
+        batchEl.innerHTML = "";
+      }
+    }
+  }
+
+  async function loadRemainingBatches(session, runId) {
+    if (!session || session.kind !== "learn" || session.settledSummary) return;
+    const remaining = session.targetCount - session.words.length;
+    if (remaining <= 0) {
+      session.loadingBatch = false;
+      session.batchError = "";
+      updateBatchStatusDom(session);
+      return;
+    }
+
+    session.loadingBatch = true;
+    session.batchError = "";
+    updateBatchStatusDom(session);
+
+    const chunks = splitBatches(remaining, LEARN_BATCH_SIZE);
+    try {
+      for (let i = 0; i < chunks.length; i += 1) {
+        if (runId !== activeSessionRunId || activeSession !== session || session.settledSummary) return;
+        const exclude = session.words.map((w) => w.word).slice(-80);
+        const generated = await EL.LLM.generateWords({
+          count: chunks[i],
+          extraExcludeWords: exclude
+        });
+        if (runId !== activeSessionRunId || activeSession !== session || session.settledSummary) return;
+        const wasWaiting = !session.currentKey && !session.queue.length;
+        const added = appendWordsToSession(session, generated);
+        if (added === 0) {
+          throw new Error("未获取到新的不重复单词");
+        }
+        saveSessionToStorage(session);
+        if (wasWaiting) {
+          prepareCurrentCard(session);
+          renderCurrent();
+        } else {
+          updateBatchStatusDom(session);
+        }
+      }
+      if (runId !== activeSessionRunId || activeSession !== session || session.settledSummary) return;
+      if (session.words.length < session.targetCount) {
+        session.targetCount = session.words.length;
+      }
+      session.loadingBatch = false;
+      session.batchError = "";
+      saveSessionToStorage(session);
+      if (!session.currentKey && !session.queue.length) {
+        renderCurrent();
+      } else {
+        updateBatchStatusDom(session);
+      }
+    } catch (err) {
+      if (runId !== activeSessionRunId || activeSession !== session || session.settledSummary) return;
+      session.loadingBatch = false;
+      session.batchError = (err && err.message) || "加载失败";
+      saveSessionToStorage(session);
+      if (!session.currentKey && !session.queue.length) {
+        renderCurrent();
+      } else {
+        updateBatchStatusDom(session);
+      }
+    }
+  }
+
+  async function startNewLearnSession() {
+    if (isLoadingFirstBatch) return;
+    const saved = loadSavedSession();
+    if (saved && saved.kind !== "learn" && saved.queue.length > 0) {
+      if (!window.confirm("你有一组未结算的复习进度，开始今日学习会覆盖它，确定继续吗？")) return;
+    }
+
+    const goal = clampGoal(EL.Store.getState().settings.dailyNewGoal, 30);
+    const chunks = splitBatches(goal, LEARN_BATCH_SIZE);
+    const firstSize = chunks[0] || Math.min(goal, LEARN_BATCH_SIZE);
+    const runId = ++activeSessionRunId;
+
+    isLoadingFirstBatch = true;
+    firstBatchError = "";
+    activeSession = null;
+    clearSavedSession();
+    renderCurrent();
+
+    try {
+      const firstBatch = await EL.LLM.generateWords({ count: firstSize });
+      if (runId !== activeSessionRunId) return;
+      const cleanFirst = (firstBatch || []).map(sanitizeWordForSession).filter(Boolean);
+      if (!cleanFirst.length) {
+        throw new Error("未生成可用的新词，请重试");
+      }
+      const session = createSessionObject("learn", cleanFirst, goal, false);
+      activeSession = session;
+      isLoadingFirstBatch = false;
+      firstBatchError = "";
+      saveSessionToStorage(session);
+      renderCurrent();
+
+      if (session.words.length < session.targetCount) {
+        loadRemainingBatches(session, runId);
+      }
+    } catch (err) {
+      if (runId !== activeSessionRunId) return;
+      isLoadingFirstBatch = false;
+      firstBatchError = (err && err.message) || "生成新词失败";
+      EL.App.toast(firstBatchError, "danger");
+      renderCurrent();
+    }
+  }
+
+  function startReviewSession(forceFreePractice, customKeys) {
+    const saved = loadSavedSession();
+    if (saved && saved.kind !== "review" && saved.queue.length > 0) {
+      if (!window.confirm("你有一组未结算的新词学习进度，开始复习会覆盖它，确定继续吗？")) return;
+    }
+
+    let picked = [];
+    if (Array.isArray(customKeys) && customKeys.length) {
+      picked = customKeys.map((k) => EL.Store.getWord(k)).filter(Boolean);
+    } else if (forceFreePractice) {
+      const unmastered = EL.Store.getAllWords().filter((w) => w.status !== "mastered");
+      const source = unmastered.length ? unmastered : EL.Store.getAllWords();
+      picked = shuffleArray(source).slice(0, 30);
+    } else {
+      picked = EL.Store.getDueWords();
+    }
+
+    if (!picked.length) {
+      EL.App.toast("当前没有可复习的单词", "warn");
+      return;
+    }
+
+    activeSessionRunId += 1;
+    isLoadingFirstBatch = false;
+    firstBatchError = "";
+    const session = createSessionObject("review", picked, picked.length, Boolean(forceFreePractice));
+    activeSession = session;
+    saveSessionToStorage(session);
+    activeSubTab = "review";
+    renderCurrent();
+  }
+
+  function resumeSavedSession(expectedKind) {
+    const saved = loadSavedSession();
+    if (!saved || saved.kind !== expectedKind) return;
+    activeSessionRunId += 1;
+    activeSession = saved;
+    isLoadingFirstBatch = false;
+    firstBatchError = "";
+    if (!activeSession.currentKey && activeSession.queue.length > 0) {
+      prepareCurrentCard(activeSession);
+    }
+    saveSessionToStorage(activeSession);
+    renderCurrent();
+    if (activeSession.kind === "learn" && activeSession.words.length < activeSession.targetCount) {
+      loadRemainingBatches(activeSession, activeSessionRunId);
+    }
+  }
+
+  function discardSavedSession() {
+    const saved = loadSavedSession();
+    const stats = saved ? getSessionStats(saved) : { answered: 0 };
+    if (stats.answered > 0) {
+      if (!window.confirm(`确定放弃未结算的 ${stats.answered} 词进度吗？`)) return;
+    }
+    activeSessionRunId += 1;
+    activeSession = null;
+    isLoadingFirstBatch = false;
+    firstBatchError = "";
+    clearSavedSession();
+    renderCurrent();
+  }
+
+  function submitFlashcardAnswer(chosenKey, isDontKnow) {
+    const session = activeSession;
+    if (!session || session.settledSummary || !session.currentKey || session.revealed) return;
+    const key = session.currentKey;
+    const rec = session.records[key];
+    if (!rec) return;
+
+    rec.attempts += 1;
+    const isCorrect = !isDontKnow && Boolean(chosenKey) && String(chosenKey).toLowerCase() === key.toLowerCase();
+    session.revealed = true;
+    session.chosenKey = isDontKnow ? "__dont_know__" : String(chosenKey || "");
+    session.lastWasCorrect = isCorrect;
+
+    // Remove current card from queue head.
+    const idx = session.queue.indexOf(key);
+    if (idx !== -1) session.queue.splice(idx, 1);
+
+    if (isCorrect) {
+      if (rec.attempts === 1 && rec.wrongCount === 0) {
+        rec.firstTryCorrect = true;
+      }
+      rec.passed = true;
+      rec.lastOutcome = rec.wrongCount > 0 ? "hard" : "good";
+    } else {
+      rec.wrongCount += 1;
+      rec.firstTryCorrect = false;
+      rec.passed = false;
+      rec.lastOutcome = "again";
+      const offset = 3 + Math.floor(Math.random() * 3); // Re-enter pool 3-5 cards later
+      const insertAt = Math.min(session.queue.length, offset);
+      session.queue.splice(insertAt, 0, key);
+    }
+
+    saveSessionToStorage(session);
+    renderCurrent();
+  }
+
+  async function advanceFlashcard() {
+    const session = activeSession;
+    if (!session || session.settledSummary || !session.revealed) return;
+    if (session.queue.length > 0) {
+      prepareCurrentCard(session);
+      saveSessionToStorage(session);
+      renderCurrent();
+      return;
+    }
+    session.currentKey = null;
+    session.currentOptions = [];
+    session.revealed = false;
+    if (session.loadingBatch || session.batchError) {
+      saveSessionToStorage(session);
+      renderCurrent();
+      return;
+    }
+    await settleSession(session, false);
+  }
+
+  async function settleSession(session, isEarly) {
+    if (!session || isSettlingSession || session.settledSummary) return;
+    const answeredKeys = Object.keys(session.records || {}).filter((k) => {
+      const r = session.records[k];
+      return r && r.attempts > 0;
+    });
+
+    if (isEarly) {
+      if (!answeredKeys.length) {
+        if (!window.confirm("本轮还没有作答，确定退出吗？")) return;
+        activeSessionRunId += 1;
+        activeSession = null;
+        clearSavedSession();
+        renderCurrent();
+        return;
+      }
+      const stillPending = session.queue.length > 0 || session.loadingBatch || session.words.length < session.targetCount;
+      if (stillPending) {
+        if (!window.confirm(`已完成 ${answeredKeys.length} 词，确定现在提前结算成绩并结束本轮吗？`)) return;
+      }
+    }
+
+    isSettlingSession = true;
+    activeSessionRunId += 1; // Stop any in-flight background batch fetches
+    session.loadingBatch = false;
+    session.batchError = "";
+
+    try {
+      const profile = EL.Store.getState().profile;
+      const beforeScore = Number.isFinite(Number(profile.vocabScore)) ? Number(profile.vocabScore) : 28;
+      const beforeLevel = EL.Adaptive.scoreToCEFR(beforeScore).level;
+
+      let firstTryCorrectCount = 0;
+      let totalAttempts = 0;
+      const missedWords = [];
+      const settledKeys = [];
+
+      for (let i = 0; i < answeredKeys.length; i += 1) {
+        const key = answeredKeys[i];
+        const rec = session.records[key];
+        const wordObj = session.words.find((w) => w.key === key);
+        if (!wordObj || !rec) continue;
+
+        totalAttempts += rec.attempts;
+        if (rec.firstTryCorrect && rec.passed) firstTryCorrectCount += 1;
+        if (rec.wrongCount > 0) {
+          missedWords.push({
+            key: wordObj.key,
+            word: wordObj.word,
+            pos: wordObj.pos || "",
+            meaning: wordObj.meaning || "",
+            wrongCount: rec.wrongCount,
+            consolidated: Boolean(rec.passed)
+          });
+        }
+
+        const outcome = rec.firstTryCorrect && rec.passed ? "good" : !rec.firstTryCorrect && rec.passed ? "hard" : "again";
+        let finalKey = wordObj.key;
+        if (session.kind === "learn") {
+          const saved = await EL.Store.upsertWord(
+            Object.assign({}, wordObj, { topic: wordObj.topic || "综合日常", status: "learning" }),
+            { deferSave: true }
+          );
+          if (saved && saved.key) finalKey = saved.key;
+        }
+        await EL.Adaptive.recordVocabResult(finalKey, outcome);
+        settledKeys.push(finalKey);
+      }
+
+      const afterScoreRaw = Number(EL.Store.getState().profile.vocabScore);
+      const afterScore = Number.isFinite(afterScoreRaw) ? afterScoreRaw : beforeScore;
+      const afterLevel = EL.Adaptive.scoreToCEFR(afterScore).level;
+      const scoreDelta = Math.round((afterScore - beforeScore) * 10) / 10;
+      const accuracyPct = settledKeys.length ? Math.round((firstTryCorrectCount / settledKeys.length) * 100) : 0;
+
+      lastGeneratedKeys = settledKeys.slice();
+      selectedArticleWords = settledKeys.slice(0, 8);
+      clearSavedSession();
+
+      session.settledSummary = {
+        kind: session.kind,
+        totalAnswered: settledKeys.length,
+        firstTryCorrectCount,
+        accuracyPct,
+        totalAttempts,
+        beforeScore,
+        afterScore,
+        beforeLevel,
+        afterLevel,
+        scoreDelta,
+        missedWords,
+        settledKeys
+      };
+      EL.App.updateChrome();
+    } catch (err) {
+      EL.App.toast((err && err.message) || "结算失败，进度已保留", "danger");
+    } finally {
+      isSettlingSession = false;
+      renderCurrent();
+    }
+  }
+
+  function renderSessionSummary(summary) {
+    const deltaStr = `${summary.scoreDelta >= 0 ? "+" : ""}${summary.scoreDelta}`;
+    const levelNote =
+      summary.beforeLevel !== summary.afterLevel
+        ? `${EL.escapeHtml(summary.beforeLevel)} → ${EL.escapeHtml(summary.afterLevel)}`
+        : `${EL.escapeHtml(summary.afterLevel)}`;
+    const missed = summary.missedWords || [];
 
     return `
-      <div class="card">
-        <div class="card-title">
-          <span>生成今日新词</span>
-          <span class="cefr-badge">当前 ${EL.escapeHtml(cefr.level)} (${cefr.score})</span>
+      <div class="card fc-summary">
+        <div class="fc-entry-head">
+          <h2 class="fc-entry-title">${summary.kind === "learn" ? "本轮学习已结算" : "本轮复习已结算"}</h2>
+          <p class="hint">词汇等级 ${levelNote} · 总作答 ${summary.totalAttempts} 次</p>
         </div>
 
-        <div class="stack">
-          <div class="field">
-            <span class="field-label">主题</span>
-            <div class="chip-list">
-              ${TOPICS.map(
-                (t) => `<button type="button" class="chip ${selectedTopic === t && !customTopic ? "is-selected" : ""}" data-topic="${EL.escapeHtml(t)}">${EL.escapeHtml(t)}</button>`
-              ).join("")}
-            </div>
+        <div class="fc-summary-grid">
+          <div class="fc-stat">
+            <span class="fc-stat-val">${summary.totalAnswered}</span>
+            <span class="fc-stat-label">结算词数</span>
           </div>
+          <div class="fc-stat">
+            <span class="fc-stat-val">${summary.accuracyPct}%</span>
+            <span class="fc-stat-label">首次正确率</span>
+          </div>
+          <div class="fc-stat">
+            <span class="fc-stat-val">${deltaStr}</span>
+            <span class="fc-stat-label">词汇分变化</span>
+          </div>
+        </div>
 
-          <div class="grid-2">
-            <div class="field">
-              <label class="field-label" for="custom-topic-input">自定义话题（优先使用）</label>
-              <input id="custom-topic-input" class="input" type="text" placeholder="例如：租房、看病、项目评审..." value="${EL.escapeHtml(customTopic)}" />
-            </div>
-            <div class="field">
-              <label class="field-label" for="batch-count-select">每次词数</label>
-              <select id="batch-count-select" class="select">
-                <option value="4" ${batchCount === 4 ? "selected" : ""}>4 个词</option>
-                <option value="6" ${batchCount === 6 ? "selected" : ""}>6 个词</option>
-                <option value="8" ${batchCount === 8 ? "selected" : ""}>8 个词</option>
-              </select>
-            </div>
-          </div>
+        ${
+          missed.length
+            ? `<div class="stack" style="margin-top:16px;">
+                <div class="row-between">
+                  <strong>易错词（${missed.length} 词）</strong>
+                  <button type="button" class="btn btn-sm btn-soft" id="btn-fc-retry-missed">再练易错词</button>
+                </div>
+                <div class="fc-missed-list">
+                  ${missed
+                    .map(
+                      (m) => `<div class="fc-missed-item">
+                        <div class="fc-missed-info">
+                          <strong>${EL.escapeHtml(m.word)}</strong>
+                          <span class="hint">${EL.escapeHtml(m.pos)} ${EL.escapeHtml(m.meaning)}</span>
+                        </div>
+                        <div class="row">
+                          <span class="tag ${m.consolidated ? "tag-success" : "tag-danger"}">${m.consolidated ? "已巩固" : `错 ${m.wrongCount} 次`}</span>
+                          ${renderAudioButtons(m.word)}
+                        </div>
+                      </div>`
+                    )
+                    .join("")}
+                </div>
+              </div>`
+            : `<div class="example-box" style="margin-top:16px;text-align:center;">本轮全部一次答对</div>`
+        }
 
-          <div class="row-between">
-            <span class="hint">自动避开已学词，按当前 ${EL.escapeHtml(cefr.level)} 水平适当拔高。</span>
-            <button type="button" class="btn btn-primary" id="btn-gen-words" ${isGeneratingWords ? "disabled" : ""}>
-              ${isGeneratingWords ? '<span class="spinner"></span> 生成中...' : "生成新词"}
-            </button>
-          </div>
-          ${!settings.apiKey && !/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(settings.apiBaseUrl || "")
-            ? `<div class="hint" style="color:var(--warn);">尚未配置 API Key，可先到「设置」填写，或在首页载入示例词离线试用。</div>`
-            : ""}
+        <div class="fc-summary-actions">
+          <button type="button" class="btn btn-primary" id="btn-fc-to-article">用本批词读短文</button>
+          <button type="button" class="btn btn-soft" id="btn-fc-to-sentence">去造句</button>
+          <button type="button" class="btn btn-ghost" id="btn-fc-back-entry">返回</button>
         </div>
       </div>
-
-      ${
-        words.length
-          ? `<div class="stack" style="margin-top:14px;">
-              <div class="row-between">
-                <strong>本批新词（${words.length} 个，已保存）</strong>
-                <div class="row">
-                  <button type="button" class="btn btn-sm btn-soft" data-jump-subtab="dictation">去听写</button>
-                  <button type="button" class="btn btn-sm btn-primary" data-jump-subtab="article">生成短文</button>
-                </div>
-              </div>
-              ${words.map((w) => renderWordCard(w)).join("")}
-            </div>`
-          : `<div class="card empty-state">
-              <div>选好主题后点「生成新词」，会按当前水平生成生词并自动保存。</div>
-            </div>`
-      }
     `;
   }
 
-  /* ---------------- 2. REVIEW SUB-TAB ---------------- */
-  function buildReviewQueue(forceAll) {
-    const due = EL.Store.getDueWords();
-    if (!forceAll) {
-      reviewIsFreePractice = false;
-      reviewQueue = due.map((w) => w.key);
-    } else {
-      reviewIsFreePractice = true;
-      reviewQueue = EL.Store.getAllWords()
-        .filter((w) => w.status !== "mastered")
-        .slice(0, 15)
-        .map((w) => w.key);
-      if (!reviewQueue.length) {
-        reviewQueue = EL.Store.getAllWords().slice(0, 15).map((w) => w.key);
-      }
+  function renderFlashcardView(session) {
+    if (session.settledSummary) return renderSessionSummary(session.settledSummary);
+
+    const stats = getSessionStats(session);
+    const total = Math.max(session.targetCount, session.words.length, 1);
+    const pct = Math.min(100, Math.round((stats.passed / total) * 100));
+
+    let batchHtml = "";
+    if (session.batchError) {
+      batchHtml = `<div class="fc-batch-error"><span>后续批次加载失败：${EL.escapeHtml(session.batchError)}</span><button type="button" class="btn btn-sm btn-soft" id="btn-fc-retry-batch">重试加载</button></div>`;
+    } else if (session.loadingBatch) {
+      batchHtml = `<span class="hint">正在准备剩余单词（已就绪 ${session.words.length} / ${session.targetCount}）</span>`;
     }
-    reviewIndex = 0;
-    prepareLocalQuestion();
+
+    const topBar = `
+      <div class="fc-topbar">
+        <button type="button" class="btn btn-sm btn-ghost" id="btn-fc-early-settle" ${isSettlingSession ? "disabled" : ""}>提前结算</button>
+        <div class="fc-progress-meta">
+          <span class="hint" id="fc-progress-text">已通过 ${stats.passed} / ${total}${stats.reQueued ? ` · 待回炉 ${stats.reQueued}` : ""}</span>
+        </div>
+      </div>
+      <div class="progress-track" style="margin-bottom:10px;">
+        <div class="progress-fill" id="fc-progress-fill" style="width:${pct}%"></div>
+      </div>
+      <div id="fc-batch-status" class="fc-batch-status">${batchHtml}</div>
+    `;
+
+    // Waiting for background batch if learner cleared ready words ahead of API
+    if (!session.currentKey) {
+      if (session.loadingBatch) {
+        return `
+          <div class="card fc-card">
+            ${topBar}
+            <div class="empty-state">
+              <div class="spinner" style="margin-bottom:10px;"></div>
+              <div>已背完当前就绪的 ${session.words.length} 词，正在准备下一批...</div>
+            </div>
+          </div>
+        `;
+      }
+      if (session.batchError) {
+        return `
+          <div class="card fc-card">
+            ${topBar}
+            <div class="empty-state">
+              <div style="margin-bottom:12px;">已背完 ${session.words.length} 词，后续批次加载失败：${EL.escapeHtml(session.batchError)}</div>
+              <div class="row" style="justify-content:center;">
+                <button type="button" class="btn btn-soft" id="btn-fc-retry-waiting">重试加载</button>
+                <button type="button" class="btn btn-primary" id="btn-fc-finish-now">结算已完成词</button>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+      return `
+        <div class="card fc-card">
+          ${topBar}
+          <div class="empty-state">
+            <button type="button" class="btn btn-primary" id="btn-fc-finish-now">查看结算</button>
+          </div>
+        </div>
+      `;
+    }
+
+    const w = session.words.find((item) => item.key === session.currentKey);
+    const rec = w ? session.records[w.key] : null;
+    if (!w || !rec) return "";
+
+    const isLastReady = session.queue.length === 0 && !session.loadingBatch && !session.batchError;
+    const collocs = (w.collocations || [])
+      .slice(0, 3)
+      .map((c) => `<span class="tag">${EL.escapeHtml(c)}</span>`)
+      .join("");
+
+    let statusTag = "";
+    if (session.revealed) {
+      if (session.lastWasCorrect && rec.wrongCount > 0) {
+        statusTag = `<span class="tag tag-success">回炉答对 · 已巩固</span>`;
+      } else if (session.lastWasCorrect) {
+        statusTag = `<span class="tag tag-success">答对了</span>`;
+      } else {
+        statusTag = `<span class="tag tag-danger">已标记易错 · 稍后再考</span>`;
+      }
+    } else if (rec.wrongCount > 0) {
+      statusTag = `<span class="tag tag-warn">回炉重练</span>`;
+    }
+
+    const bodyHtml = session.recallMode
+      ? session.revealed
+        ? ""
+        : `<div class="fc-recall-actions">
+            <button type="button" class="btn btn-primary fc-start-btn" id="btn-fc-recall-know">认识</button>
+            <button type="button" class="btn btn-ghost" id="btn-fc-dont-know">不认识</button>
+          </div>`
+      : `<div class="fc-options">
+          ${session.currentOptions
+            .map((opt, idx) => {
+              let cls = "fc-opt";
+              if (session.revealed) {
+                if (opt.key.toLowerCase() === w.key.toLowerCase()) cls += " is-correct";
+                else if (session.chosenKey && opt.key.toLowerCase() === session.chosenKey.toLowerCase()) cls += " is-wrong";
+              }
+              return `<button type="button" class="${cls}" data-fc-opt="${EL.escapeHtml(opt.key)}" ${session.revealed ? "disabled" : ""}>
+                <span class="fc-opt-key">${idx + 1}</span>
+                <span class="fc-opt-text">${EL.escapeHtml(opt.label)}</span>
+              </button>`;
+            })
+            .join("")}
+        </div>
+        ${
+          !session.revealed
+            ? `<div class="fc-dont-know-row">
+                <button type="button" class="btn btn-ghost btn-sm" id="btn-fc-dont-know">不认识</button>
+              </div>`
+            : ""
+        }`;
+
+    const revealPanel = session.revealed
+      ? `<div class="fc-reveal">
+          <div class="row-between">
+            <strong>${EL.escapeHtml(w.pos || "")} ${EL.escapeHtml(w.meaning)}</strong>
+            ${statusTag}
+          </div>
+          ${collocs ? `<div class="chip-list">${collocs}</div>` : ""}
+          ${
+            w.example
+              ? `<div class="example-box">
+                  <div class="row-between">
+                    <span>${EL.escapeHtml(w.example)}</span>
+                    <button type="button" class="audio-btn" data-speak-text="${EL.escapeHtml(w.example)}">${ICON_SPEAKER} 读例句</button>
+                  </div>
+                  ${w.exampleZh ? `<div class="hint" style="margin-top:4px;">${EL.escapeHtml(w.exampleZh)}</div>` : ""}
+                </div>`
+              : ""
+          }
+          ${w.tip ? `<div class="hint">助记：${EL.escapeHtml(w.tip)}</div>` : ""}
+          <button type="button" class="btn btn-primary fc-next-btn" id="btn-fc-next">${isLastReady ? "查看结算" : "下一词"}</button>
+        </div>`
+      : "";
+
+    return `
+      <div class="card fc-card">
+        ${topBar}
+        <div class="fc-hero">
+          ${!session.revealed && statusTag ? `<div style="margin-bottom:6px;">${statusTag}</div>` : ""}
+          <div class="fc-word">${EL.escapeHtml(w.word)}</div>
+          <div class="fc-ipa">US ${EL.escapeHtml(w.usIpa || "-")} · UK ${EL.escapeHtml(w.ukIpa || "-")}</div>
+          <div class="fc-audio-row">${renderAudioButtons(w.word)}</div>
+        </div>
+        ${bodyHtml}
+        ${revealPanel}
+      </div>
+    `;
   }
 
-  function prepareLocalQuestion() {
-    reviewMode = "local";
-    reviewAnswered = null;
-    reviewQuestion = null;
-    const key = reviewQueue[reviewIndex];
-    const word = key ? EL.Store.getWord(key) : null;
-    if (!word) return;
-
-    const allWords = EL.Store.getAllWords().filter((w) => w.key !== word.key && w.meaning);
-    const hasExampleBlank =
-      word.example && new RegExp(`\\b${word.word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(word.example);
-
-    const poolTypes = ["recall"];
-    if (allWords.length >= 3) poolTypes.push("choice");
-    if (hasExampleBlank && allWords.length >= 3) poolTypes.push("cloze");
-
-    const picked = poolTypes[reviewIndex % poolTypes.length];
-
-    if (picked === "choice") {
-      const distractors = allWords
-        .slice()
-        .sort(() => Math.random() - 0.5)
-        .slice(0, 3)
-        .map((d) => ({ key: d.key, label: d.meaning }));
-      const options = distractors.concat([{ key: word.key, label: word.meaning }]).sort(() => Math.random() - 0.5);
-      reviewQuestion = { type: "choice", word, options };
-    } else if (picked === "cloze") {
-      const regex = new RegExp(`\\b${word.word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i");
-      const sentenceWithBlank = word.example.replace(regex, "_____");
-      const distractors = allWords
-        .slice()
-        .sort(() => Math.random() - 0.5)
-        .slice(0, 3)
-        .map((d) => d.word);
-      const options = distractors.concat([word.word]).sort(() => Math.random() - 0.5);
-      reviewQuestion = {
-        type: "cloze",
-        word,
-        sentenceWithBlank,
-        options,
-        answer: word.word,
-        explanationZh: word.exampleZh || word.meaning
-      };
-    } else {
-      reviewQuestion = { type: "recall", word, revealed: false };
+  function renderLearn() {
+    if (activeSession && activeSession.kind === "learn") {
+      return renderFlashcardView(activeSession);
     }
+
+    const settings = EL.Store.getState().settings;
+    const goal = clampGoal(settings.dailyNewGoal, 30);
+    const cefr = EL.Adaptive.scoreToCEFR(EL.Store.getState().profile.vocabScore);
+    const needsApi = !settings.apiKey && !isLocalApiUrl(settings.apiBaseUrl);
+    const saved = loadSavedSession();
+    const hasSavedLearn = saved && saved.kind === "learn" && saved.queue.length > 0;
+
+    if (isLoadingFirstBatch) {
+      return `
+        <div class="card fc-entry">
+          <div class="spinner" style="width:24px;height:24px;margin:0 auto 12px;"></div>
+          <h2 class="fc-entry-title">正在准备今日新词</h2>
+          <p class="hint">按当前 ${EL.escapeHtml(cefr.level)} 水平生成第 1 批，完成后立刻开背</p>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-fc-cancel-loading" style="margin-top:16px;">取消</button>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="card fc-entry">
+        <div class="fc-entry-badge">
+          <span class="cefr-badge">当前 ${EL.escapeHtml(cefr.level)} (${cefr.score})</span>
+        </div>
+        <h2 class="fc-entry-title">今日学习</h2>
+        <p class="hint">按当前水平分批生成生词，答错会自动回炉</p>
+
+        <div class="fc-goal-wrap">
+          <span class="field-label">本次词数</span>
+          <div class="fc-goal-row">
+            ${LEARN_GOAL_PRESETS.map(
+              (n) => `<button type="button" class="chip ${goal === n ? "is-selected" : ""}" data-learn-goal="${n}">${n}</button>`
+            ).join("")}
+            <input id="learn-goal-input" class="input fc-goal-input" type="number" min="${LEARN_GOAL_MIN}" max="${LEARN_GOAL_MAX}" step="1" value="${goal}" aria-label="自定义词数" />
+          </div>
+          <span class="hint">建议 20–30 词，支持 ${LEARN_GOAL_MIN}–${LEARN_GOAL_MAX} 词</span>
+        </div>
+
+        ${
+          hasSavedLearn
+            ? `<div class="fc-entry-actions">
+                <button type="button" class="btn btn-primary fc-start-btn" id="btn-resume-session">继续今日学习（还剩 ${saved.queue.length} 词）</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="btn-discard-session">放弃并重开</button>
+              </div>`
+            : `<div class="fc-entry-actions">
+                <button type="button" class="btn btn-primary fc-start-btn" id="btn-start-learn">今日学习</button>
+              </div>`
+        }
+
+        ${firstBatchError ? `<div class="fc-entry-error">${EL.escapeHtml(firstBatchError)}</div>` : ""}
+        ${
+          needsApi
+            ? `<div class="hint" style="color:var(--warn);margin-top:12px;">尚未配置接口，可先到「设置」填写，或在首页载入示例词体验。</div>`
+            : ""
+        }
+      </div>
+    `;
   }
 
   function renderReview() {
+    if (activeSession && activeSession.kind === "review") {
+      return renderFlashcardView(activeSession);
+    }
+
     const allCount = EL.Store.getAllWords().length;
     const dueCount = EL.Store.getDueWords().length;
+    const saved = loadSavedSession();
+    const hasSavedReview = saved && saved.kind === "review" && saved.queue.length > 0;
 
     if (!allCount) {
       return `
         <div class="card empty-state">
-          <div>词库还是空的，先去「学新词」生成或去首页载入示例词。</div>
+          <div>词库还是空的，先去「学新词」或去首页载入示例词。</div>
           <button type="button" class="btn btn-primary" style="margin-top:12px;" data-jump-subtab="learn">去学新词</button>
         </div>
       `;
     }
 
-    if (!reviewQueue.length || reviewIndex >= reviewQueue.length) {
-      const doneTitle = dueCount === 0 && !reviewQueue.length ? "今天的复习已完成" : "本轮复习已完成";
-      return `
-        <div class="card empty-state">
-          <h3 style="margin:0 0 6px;">${doneTitle}</h3>
-          <p class="hint">待复习 ${dueCount} 词 · 词库共 ${allCount} 词</p>
-          <div class="row" style="justify-content:center;margin-top:12px;">
-            <button type="button" class="btn btn-soft" id="btn-review-all">自由抽查全部单词</button>
-            <button type="button" class="btn btn-primary" data-jump-subtab="dictation">去听写</button>
-          </div>
-        </div>
-      `;
-    }
-
-    if (!reviewQuestion && reviewIndex < reviewQueue.length) {
-      prepareLocalQuestion();
-    }
-    const q = reviewQuestion;
-    const w = q && q.word;
-    if (!q || !w) {
-      return `
-        <div class="card empty-state">
-          <h3 style="margin:0 0 6px;">本轮复习已结束</h3>
-          <p class="hint">待复习 ${dueCount} 词 · 词库共 ${allCount} 词</p>
-          <div class="row" style="justify-content:center;margin-top:12px;">
-            <button type="button" class="btn btn-soft" id="btn-review-all">自由抽查全部单词</button>
-          </div>
-        </div>
-      `;
-    }
-
-    const progressPct = Math.round(((reviewIndex + 1) / reviewQueue.length) * 100);
-    const reviewModeBadge =
-      reviewMode === "ai"
-        ? "新语境题"
-        : reviewIsFreePractice
-          ? "自由复习"
-          : "到期复习";
-
     return `
-      <div class="card">
-        <div class="row-between" style="margin-bottom:8px;">
-          <span class="tag">${reviewModeBadge}</span>
-          <span class="hint">进度 ${reviewIndex + 1} / ${reviewQueue.length}</span>
+      <div class="card fc-entry">
+        <div class="fc-entry-badge">
+          <span class="tag">${dueCount > 0 ? `待复习 ${dueCount} 词` : "暂无到期词"}</span>
         </div>
-        <div class="progress-track" style="margin-bottom:16px;">
-          <div class="progress-fill" style="width:${progressPct}%"></div>
-        </div>
+        <h2 class="fc-entry-title">${dueCount > 0 ? "复习单词" : "今天暂无到期复习"}</h2>
+        <p class="hint">词库共 ${allCount} 词，记不住的词会回到单词池再练</p>
 
         ${
-          q.type === "recall"
-            ? `<div class="stack" style="text-align:center;padding:10px 0;">
-                <div class="word-term" style="font-size:28px;">${EL.escapeHtml(w.word)}</div>
-                <div class="row" style="justify-content:center;">
-                  ${renderAudioButtons(w.word)}
-                </div>
-                <div class="word-ipa">US ${EL.escapeHtml(w.usIpa || "-")} · UK ${EL.escapeHtml(w.ukIpa || "-")}</div>
+          hasSavedReview
+            ? `<div class="fc-entry-actions">
+                <button type="button" class="btn btn-primary fc-start-btn" id="btn-resume-session">继续复习（还剩 ${saved.queue.length} 词）</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="btn-discard-session">放弃并重开</button>
+              </div>`
+            : `<div class="fc-entry-actions">
                 ${
-                  q.revealed
-                    ? `<div class="example-box" style="text-align:left;margin-top:8px;">
-                        <div><strong>${EL.escapeHtml(w.pos)}</strong> ${EL.escapeHtml(w.meaning)}</div>
-                        ${w.example ? `<div style="margin-top:6px;">${EL.escapeHtml(w.example)}</div>` : ""}
-                        ${w.exampleZh ? `<div class="hint">${EL.escapeHtml(w.exampleZh)}</div>` : ""}
-                        ${w.tip ? `<div class="hint" style="margin-top:4px;">助记：${EL.escapeHtml(w.tip)}</div>` : ""}
-                      </div>
-                      <div class="row" style="justify-content:center;margin-top:8px;">
-                        <button type="button" class="btn btn-danger btn-sm" data-recall-grade="again">忘了</button>
-                        <button type="button" class="btn btn-ghost btn-sm" data-recall-grade="hard">模糊</button>
-                        <button type="button" class="btn btn-primary btn-sm" data-recall-grade="good">记得</button>
-                        <button type="button" class="btn btn-success btn-sm" data-recall-grade="easy">很熟</button>
-                      </div>`
-                    : `<div style="margin-top:10px;">
-                        <button type="button" class="btn btn-primary" id="btn-reveal-recall">查看释义</button>
-                      </div>`
+                  dueCount > 0
+                    ? `<button type="button" class="btn btn-primary fc-start-btn" id="btn-start-review-due">开始复习</button>
+                       <button type="button" class="btn btn-ghost btn-sm" id="btn-start-review-free">自由抽查（最多 30 词）</button>`
+                    : `<button type="button" class="btn btn-primary fc-start-btn" id="btn-start-review-free">自由复习</button>`
                 }
-              </div>`
-            : `<div class="stack">
-                ${
-                  q.type === "choice"
-                    ? `<div class="row-between">
-                        <div>
-                          <div class="hint">选择词义</div>
-                          <div class="word-term" style="font-size:26px;">${EL.escapeHtml(w.word)}</div>
-                        </div>
-                        ${renderAudioButtons(w.word)}
-                      </div>`
-                    : `<div>
-                        <div class="hint" style="margin-bottom:6px;">根据语境选词${reviewMode === "ai" ? "（新例句）" : ""}</div>
-                        <div class="example-box" style="font-size:16px;font-weight:600;">${EL.escapeHtml(q.sentenceWithBlank)}</div>
-                      </div>`
-                }
-
-                <div class="quiz-options">
-                  ${q.options
-                    .map((opt, idx) => {
-                      const val = typeof opt === "string" ? opt : opt.key;
-                      const text = typeof opt === "string" ? opt : opt.label;
-                      const targetVal = q.type === "choice" ? w.key : q.answer;
-                      let cls = "quiz-opt";
-                      if (reviewAnswered) {
-                        if (val.toLowerCase() === targetVal.toLowerCase()) cls += " is-correct";
-                        else if (reviewAnswered.chosen === val) cls += " is-wrong";
-                      }
-                      return `<button type="button" class="${cls}" data-quiz-opt="${EL.escapeHtml(val)}" ${reviewAnswered ? "disabled" : ""}>${idx + 1}. ${EL.escapeHtml(text)}</button>`;
-                    })
-                    .join("")}
-                </div>
-              </div>`
-        }
-
-        ${
-          reviewAnswered
-            ? `<div class="example-box" style="margin-top:14px;">
-                <div class="row-between">
-                  <strong>${reviewAnswered.correct ? "答对了" : "答错了 · 稍后会再考"}</strong>
-                  <span class="tag">${EL.escapeHtml(reviewAnswered.result.nextReviewText)} · 词汇分 ${reviewAnswered.result.scoreDelta >= 0 ? "+" : ""}${reviewAnswered.result.scoreDelta}</span>
-                </div>
-                ${q.explanationZh ? `<div class="hint" style="margin-top:4px;">${EL.escapeHtml(q.explanationZh)}</div>` : ""}
-                <div class="row-between" style="margin-top:10px;">
-                  <button type="button" class="btn btn-sm btn-soft" data-send-sentence="${EL.escapeHtml(w.key)}">用它造句</button>
-                  <button type="button" class="btn btn-sm btn-primary" id="btn-review-next">下一题</button>
-                </div>
-              </div>`
-            : `<div class="row-between" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);">
-                <button type="button" class="btn btn-sm btn-soft" id="btn-ai-quiz" ${isLoadingQuiz ? "disabled" : ""}>
-                  ${isLoadingQuiz ? '<span class="spinner"></span> 生成中...' : "换个新例句"}
-                </button>
-                <button type="button" class="btn btn-sm btn-ghost" id="btn-review-skip">跳过</button>
               </div>`
         }
       </div>
     `;
+  }
+
+  function bindFlashcardKeys() {
+    cleanupFlashcardKeys();
+    const session = activeSession;
+    if (
+      !session ||
+      session.settledSummary ||
+      session.kind !== activeSubTab ||
+      isLoadingFirstBatch ||
+      !session.currentKey
+    ) {
+      return;
+    }
+
+    flashcardKeyHandler = (e) => {
+      if (activeSession !== session || session.settledSummary || session.kind !== activeSubTab) return;
+      const modal = document.getElementById("modal-root");
+      if (modal && !modal.hidden) return;
+      const tag = document.activeElement && document.activeElement.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+
+      if (e.key === "r" || e.key === "R") {
+        e.preventDefault();
+        const w = session.words.find((item) => item.key === session.currentKey);
+        if (w) EL.Speech.speakWord(w.word);
+        return;
+      }
+
+      if (!session.revealed && !session.recallMode && /^[1-4]$/.test(e.key)) {
+        const idx = Number(e.key) - 1;
+        const opt = session.currentOptions[idx];
+        if (opt) {
+          e.preventDefault();
+          submitFlashcardAnswer(opt.key, false);
+        }
+        return;
+      }
+
+      if (session.revealed && (e.key === "Enter" || e.key === " ")) {
+        const nextBtn = rootEl && rootEl.querySelector("#btn-fc-next");
+        if (document.activeElement && document.activeElement === nextBtn) return;
+        e.preventDefault();
+        advanceFlashcard();
+      }
+    };
+    document.addEventListener("keydown", flashcardKeyHandler);
   }
 
   /* ---------------- 3. DICTATION SUB-TAB ---------------- */
@@ -873,6 +1620,7 @@
     if (!rootEl) return;
     syncQueuesWithStore();
     if (activeSubTab !== "dictation") cleanupDictationKeys();
+    if (activeSubTab !== "learn" && activeSubTab !== "review") cleanupFlashcardKeys();
 
     const subTabs = [
       { id: "learn", label: "学新词" },
@@ -1044,150 +1792,170 @@
       });
     });
 
-    // Learn handlers
-    rootEl.querySelectorAll("[data-topic]").forEach((btn) => {
+    // Learn & Review entry handlers
+    rootEl.querySelectorAll("[data-learn-goal]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const val = clampGoal(btn.getAttribute("data-learn-goal"), 30);
+        await EL.Store.updateSettings({ dailyNewGoal: val });
+        renderCurrent();
+      });
+    });
+
+    const learnGoalInput = rootEl.querySelector("#learn-goal-input");
+    if (learnGoalInput) {
+      learnGoalInput.addEventListener("change", async (e) => {
+        const val = clampGoal(e.target.value, 30);
+        e.target.value = String(val);
+        await EL.Store.updateSettings({ dailyNewGoal: val });
+        renderCurrent();
+      });
+    }
+
+    const startLearnBtn = rootEl.querySelector("#btn-start-learn");
+    if (startLearnBtn) {
+      startLearnBtn.addEventListener("click", startNewLearnSession);
+    }
+
+    const cancelLoadBtn = rootEl.querySelector("#btn-fc-cancel-loading");
+    if (cancelLoadBtn) {
+      cancelLoadBtn.addEventListener("click", () => {
+        activeSessionRunId += 1;
+        isLoadingFirstBatch = false;
+        firstBatchError = "";
+        renderCurrent();
+      });
+    }
+
+    const startReviewDueBtn = rootEl.querySelector("#btn-start-review-due");
+    if (startReviewDueBtn) {
+      startReviewDueBtn.addEventListener("click", () => startReviewSession(false));
+    }
+
+    const startReviewFreeBtn = rootEl.querySelector("#btn-start-review-free");
+    if (startReviewFreeBtn) {
+      startReviewFreeBtn.addEventListener("click", () => startReviewSession(true));
+    }
+
+    const resumeBtn = rootEl.querySelector("#btn-resume-session");
+    if (resumeBtn) {
+      resumeBtn.addEventListener("click", () => resumeSavedSession(activeSubTab));
+    }
+
+    const discardBtn = rootEl.querySelector("#btn-discard-session");
+    if (discardBtn) {
+      discardBtn.addEventListener("click", discardSavedSession);
+    }
+
+    // Active flashcard handlers
+    const earlySettleBtn = rootEl.querySelector("#btn-fc-early-settle");
+    if (earlySettleBtn) {
+      earlySettleBtn.addEventListener("click", () => {
+        if (activeSession) settleSession(activeSession, true);
+      });
+    }
+
+    const retryBatchBtn = rootEl.querySelector("#btn-fc-retry-batch");
+    if (retryBatchBtn) {
+      retryBatchBtn.addEventListener("click", () => {
+        if (activeSession && !activeSession.loadingBatch) {
+          loadRemainingBatches(activeSession, ++activeSessionRunId);
+        }
+      });
+    }
+
+    const retryWaitingBtn = rootEl.querySelector("#btn-fc-retry-waiting");
+    if (retryWaitingBtn) {
+      retryWaitingBtn.addEventListener("click", () => {
+        if (activeSession && !activeSession.loadingBatch) {
+          loadRemainingBatches(activeSession, ++activeSessionRunId);
+        }
+      });
+    }
+
+    const finishNowBtn = rootEl.querySelector("#btn-fc-finish-now");
+    if (finishNowBtn) {
+      finishNowBtn.addEventListener("click", () => {
+        if (activeSession) settleSession(activeSession, false);
+      });
+    }
+
+    rootEl.querySelectorAll("[data-fc-opt]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        selectedTopic = btn.getAttribute("data-topic");
-        customTopic = "";
-        renderCurrent();
+        submitFlashcardAnswer(btn.getAttribute("data-fc-opt"), false);
       });
     });
 
-    const customTopicInput = rootEl.querySelector("#custom-topic-input");
-    if (customTopicInput) {
-      customTopicInput.addEventListener("input", (e) => {
-        customTopic = e.target.value;
-      });
-    }
-
-    const batchSelect = rootEl.querySelector("#batch-count-select");
-    if (batchSelect) {
-      batchSelect.addEventListener("change", async (e) => {
-        batchCount = Number(e.target.value) || 6;
-        await EL.Store.updateSettings({ dailyNewGoal: batchCount });
-      });
-    }
-
-    const genWordsBtn = rootEl.querySelector("#btn-gen-words");
-    if (genWordsBtn) {
-      genWordsBtn.addEventListener("click", async () => {
-        if (isGeneratingWords) return;
-        isGeneratingWords = true;
-        renderCurrent();
-        try {
-          const topic = (customTopic || "").trim() || selectedTopic;
-          const generated = await EL.LLM.generateWords({ topic, count: batchCount });
-          const savedKeys = [];
-          for (const item of generated) {
-            const rec = await EL.Store.upsertWord(
-              Object.assign({}, item, { topic, status: "learning" }),
-              { deferSave: true }
-            );
-            if (rec) savedKeys.push(rec.key);
-          }
-          await EL.Store.save();
-          lastGeneratedKeys = savedKeys;
-          selectedArticleWords = []; // Refresh default article pool with today's new words
-          EL.App.updateChrome();
-          EL.App.toast(`已生成 ${savedKeys.length} 个新词`, "success");
-        } catch (err) {
-          EL.App.toast(err.message || "生成失败", "danger");
-        } finally {
-          isGeneratingWords = false;
-          renderCurrent();
+    const recallKnowBtn = rootEl.querySelector("#btn-fc-recall-know");
+    if (recallKnowBtn) {
+      recallKnowBtn.addEventListener("click", () => {
+        if (activeSession && activeSession.currentKey) {
+          submitFlashcardAnswer(activeSession.currentKey, false);
         }
       });
     }
 
-    // Review handlers
-    const revealBtn = rootEl.querySelector("#btn-reveal-recall");
-    if (revealBtn) {
-      revealBtn.addEventListener("click", () => {
-        if (reviewQuestion) reviewQuestion.revealed = true;
+    const dontKnowBtn = rootEl.querySelector("#btn-fc-dont-know");
+    if (dontKnowBtn) {
+      dontKnowBtn.addEventListener("click", () => {
+        submitFlashcardAnswer(null, true);
+      });
+    }
+
+    const fcNextBtn = rootEl.querySelector("#btn-fc-next");
+    if (fcNextBtn) {
+      fcNextBtn.addEventListener("click", advanceFlashcard);
+      fcNextBtn.focus();
+    }
+
+    // Summary card handlers
+    const retryMissedBtn = rootEl.querySelector("#btn-fc-retry-missed");
+    if (retryMissedBtn) {
+      retryMissedBtn.addEventListener("click", () => {
+        const missed = activeSession && activeSession.settledSummary && activeSession.settledSummary.missedWords;
+        if (!missed || !missed.length) return;
+        startReviewSession(true, missed.map((m) => m.key));
+      });
+    }
+
+    const fcToArtBtn = rootEl.querySelector("#btn-fc-to-article");
+    if (fcToArtBtn) {
+      fcToArtBtn.addEventListener("click", () => {
+        const keys = (activeSession && activeSession.settledSummary && activeSession.settledSummary.settledKeys) || lastGeneratedKeys;
+        const words = keys.map((k) => {
+          const w = EL.Store.getWord(k);
+          return w ? w.word : "";
+        }).filter(Boolean).slice(0, 8);
+        activeSession = null;
+        EL.Speech.stop();
+        cleanupFlashcardKeys();
+        isReadingArticle = false;
+        activeSubTab = "article";
+        selectedArticleWords = words;
+        if (!selectedArticleWords.length) ensureArticleWordSelection();
         renderCurrent();
       });
     }
 
-    rootEl.querySelectorAll("[data-recall-grade]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const outcome = btn.getAttribute("data-recall-grade");
-        const w = reviewQuestion && reviewQuestion.word;
-        if (!w) return;
-        const result = await EL.Adaptive.recordVocabResult(w.key, outcome);
-        EL.App.updateChrome();
-        EL.App.toast(`${result.nextReviewText}（词汇分 ${result.scoreDelta >= 0 ? "+" : ""}${result.scoreDelta}）`, outcome === "again" ? "warn" : "success");
-        reviewIndex += 1;
-        prepareLocalQuestion();
-        renderCurrent();
+    const fcToSentBtn = rootEl.querySelector("#btn-fc-to-sentence");
+    if (fcToSentBtn) {
+      fcToSentBtn.addEventListener("click", () => {
+        const keys = (activeSession && activeSession.settledSummary && activeSession.settledSummary.settledKeys) || lastGeneratedKeys;
+        EL.Sentence.launchWithWords(keys.slice(0, 3));
       });
-    });
+    }
 
-    rootEl.querySelectorAll("[data-quiz-opt]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        if (reviewAnswered || !reviewQuestion) return;
-        const chosen = btn.getAttribute("data-quiz-opt");
-        const w = reviewQuestion.word;
-        const target = reviewQuestion.type === "choice" ? w.key : reviewQuestion.answer;
-        const correct = chosen.toLowerCase() === String(target).toLowerCase();
-        const result = await EL.Adaptive.recordVocabResult(w.key, correct ? "good" : "again");
-        reviewAnswered = { correct, result, chosen };
-        EL.App.updateChrome();
-        renderCurrent();
-      });
-    });
-
-    const reviewNextBtn = rootEl.querySelector("#btn-review-next");
-    if (reviewNextBtn) {
-      reviewNextBtn.addEventListener("click", () => {
-        reviewIndex += 1;
-        prepareLocalQuestion();
+    const fcBackEntryBtn = rootEl.querySelector("#btn-fc-back-entry");
+    if (fcBackEntryBtn) {
+      fcBackEntryBtn.addEventListener("click", () => {
+        activeSession = null;
         renderCurrent();
       });
     }
 
-    const reviewSkipBtn = rootEl.querySelector("#btn-review-skip");
-    if (reviewSkipBtn) {
-      reviewSkipBtn.addEventListener("click", () => {
-        reviewIndex += 1;
-        prepareLocalQuestion();
-        renderCurrent();
-      });
-    }
-
-    const reviewAllBtn = rootEl.querySelector("#btn-review-all");
-    if (reviewAllBtn) {
-      reviewAllBtn.addEventListener("click", () => {
-        buildReviewQueue(true);
-        renderCurrent();
-      });
-    }
-
-    const aiQuizBtn = rootEl.querySelector("#btn-ai-quiz");
-    if (aiQuizBtn) {
-      aiQuizBtn.addEventListener("click", async () => {
-        if (isLoadingQuiz || !reviewQuestion) return;
-        isLoadingQuiz = true;
-        renderCurrent();
-        try {
-          const w = reviewQuestion.word;
-          const aiQuiz = await EL.LLM.generateContextQuiz({ wordObj: w });
-          reviewMode = "ai";
-          reviewAnswered = null;
-          reviewQuestion = {
-            type: "cloze",
-            word: w,
-            sentenceWithBlank: aiQuiz.sentenceWithBlank,
-            options: aiQuiz.options,
-            answer: aiQuiz.answer,
-            explanationZh: aiQuiz.explanationZh || ""
-          };
-        } catch (err) {
-          EL.App.toast(err.message || "AI 出题失败", "danger");
-        } finally {
-          isLoadingQuiz = false;
-          renderCurrent();
-        }
-      });
+    if (activeSubTab === "learn" || activeSubTab === "review") {
+      bindFlashcardKeys();
+    } else {
+      cleanupFlashcardKeys();
     }
 
     // Dictation handlers
@@ -1437,16 +2205,18 @@
     render(container, initialSubTab) {
       rootEl = container;
       if (initialSubTab) activeSubTab = initialSubTab;
-      if (activeSubTab === "review" && !reviewQueue.length) buildReviewQueue(false);
       if (activeSubTab === "dictation" && !dictQueue.length) buildDictationQueue();
       renderCurrent();
     },
 
     openSubTab(tab) {
       EL.Speech.stop();
+      cleanupFlashcardKeys();
       isReadingArticle = false;
       activeSubTab = tab || "learn";
-      if (activeSubTab === "review") buildReviewQueue(false);
+      if (activeSession && activeSession.settledSummary && activeSession.kind !== activeSubTab) {
+        activeSession = null;
+      }
       if (activeSubTab === "dictation") buildDictationQueue();
       if (activeSubTab === "article") {
         selectedArticleWords = [];
@@ -1457,6 +2227,7 @@
 
     onLeave() {
       cleanupDictationKeys();
+      cleanupFlashcardKeys();
       EL.Speech.stop();
       isReadingArticle = false;
     }

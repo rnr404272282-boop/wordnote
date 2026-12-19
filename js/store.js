@@ -56,7 +56,7 @@
         model: "gpt-4o-mini",
         accent: "en-US",
         speechRate: 1.0,
-        dailyNewGoal: 6,
+        dailyNewGoal: 30,
         theme: "light",
         updatedAt: 0,
         sync: {
@@ -205,7 +205,7 @@
     merged.settings.sync.lastSyncAt = Math.max(0, Math.floor(finiteOr(merged.settings.sync.lastSyncAt, 0)));
     merged.settings.updatedAt = Math.max(0, Math.floor(finiteOr(merged.settings.updatedAt, 0)));
     merged.settings.speechRate = clampNum(merged.settings.speechRate, 0.7, 1.2, 1.0);
-    merged.settings.dailyNewGoal = Math.round(clampNum(merged.settings.dailyNewGoal, 2, 10, 6));
+    merged.settings.dailyNewGoal = Math.round(clampNum(merged.settings.dailyNewGoal, 5, 60, 30));
     merged.profile.vocabScore = clampNum(merged.profile.vocabScore, 0, 100, 28);
     merged.profile.grammarScore = clampNum(merged.profile.grammarScore, 0, 100, 28);
     merged.profile.outputScore = clampNum(merged.profile.outputScore, 0, 100, 25);

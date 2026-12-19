@@ -19,7 +19,7 @@
     settings: "设置"
   };
 
-  const APP_VERSION = "v1.1.0";
+  const APP_VERSION = "v1.2.0";
   const APP_RELEASE_DATE = "2026-12-19";
 
   function formatSyncTime(ts) {
@@ -169,7 +169,7 @@
         <button type="button" class="action-card" data-dash-vocab="learn">
           <span class="action-step">01</span>
           <span class="action-title">学新词</span>
-          <span class="action-desc">按主题生成今日生词</span>
+          <span class="action-desc">一键按水平闪卡学新词</span>
         </button>
         <button type="button" class="action-card" data-dash-vocab="review">
           <span class="action-step">02</span>
