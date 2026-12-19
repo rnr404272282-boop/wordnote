@@ -7,16 +7,16 @@
 
 ## 一、当前总览
 
-- **当前所处阶段**：`Phase 1 (MVP) v1.0.3 设置页新增「关于」对齐版本完成` — **待监督/审计窗口复审 / 真机体验**
+- **当前所处阶段**：`Phase 1.5 (v1.1.0) 坚果云 WebDAV 云同步完成` — **待监督/审计窗口复审 / 部署 Worker 实测**
 - **下一阶段目标**：`Phase 2` — 实用语法模块（`EL.Grammar`）+ 词/语法双目标造句 + 网页语音输入 + 阅读理解题（**待审计复审通过及用户拍板启动**）
 - **版本与回滚基线**：
-  - 已在根目录初始化 Git 仓库（分支 `main`），最新提交涵盖 `efc6ca4`（设置页「关于」卡片 `v1.0.3`）及 `CHANGELOG.md` / `HANDOFF.md` 对齐提交。
-  - 最新可回滚基线标签：`v1.0.3`（历史里程碑：`baseline-phase1-audit-fix1`、`baseline-phase1-polish`、`baseline-phase1-copy`）。
+  - 分支 `main`，最新提交包含 `ff00e42`（`v1.1.0` 云同步实现与 Worker 脚本）及本交接文档对齐提交。
+  - 最新可回滚基线标签：`v1.1.0`（历史里程碑：`baseline-phase1-audit-fix1`、`baseline-phase1-polish`、`baseline-phase1-copy`、`v1.0.3`）。
   - 随时可执行以下命令回滚或比对差异：
     ```powershell
-    git log --oneline -n 8
-    git diff baseline-phase1-copy..v1.0.3 --stat
-    git checkout v1.0.3
+    git log --oneline -n 10
+    git diff v1.0.3..v1.1.0 --stat
+    git checkout v1.1.0
     ```
 
 ---
@@ -250,4 +250,42 @@
 ### [规则 7 · 验收留证]
 - **自动化校验**：`node --check` 全部 7 个 JS 文件 → `SYNTAX_OK`；`verify_blockers.js`、`verify_unit.js`、`verify_contracts.js` 全部通过。
 - **双视口浏览器实测（`1280×800` + `390×844`）**：零 console/page 错误，设置页「关于」卡片准确显示 `v1.0.3 · 2026-12-19`、`Schema v1` 与本地统计，手机端 `390×844` 横向滚动差值 `0`。
+
+---
+
+## 九、阶段交接记录：v1.1.0 坚果云 WebDAV 云同步专项（2026-12-19 · 模型：Gemini 4 Helium）
+
+### [规则 3 · 范围锁定]
+- **本次允许修改/新增的文件白名单**：
+  - `DESIGN_AND_TECH_SPEC.md`、`sync-worker/worker.js`、`sync-worker/DEPLOY.md`、`js/store.js`、`js/adaptive.js`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md`
+- **实际修改/新增文件（均在白名单内）**：
+  - 实现提交 `ff00e42`：`sync-worker/worker.js`、`sync-worker/DEPLOY.md`、`js/store.js`、`js/adaptive.js`、`js/app.js`
+  - 留档提交：`DESIGN_AND_TECH_SPEC.md`、`CHANGELOG.md`、`HANDOFF.md`
+- **未触碰文件**：`AGENTS.md`、`index.html`、`manifest.json`、`css/style.css`、`js/speech.js`、`js/llm.js`、`js/modules/vocab.js`、`js/modules/sentence.js`；`EL.Store` 顶层导出键名零变更。
+
+### [规则 5 · 交接状态与基线]
+- **可回滚基线**：分支 `main`，标签 `v1.1.0`。
+- **已完成项**：
+  1. 先按规则 2 更新 `DESIGN_AND_TECH_SPEC.md` 至 `v1.1.0` 契约并获用户确认开工；
+  2. 新增 `sync-worker/worker.js` Cloudflare Worker 代理与 `sync-worker/DEPLOY.md` 免费部署指南；
+  3. 在 `js/store.js` 实现统一 `mergeStates(local, remote)`、30 天 `tombstones`、`settings.updatedAt`/`profile.scoresUpdatedAt`/`profile.streakUpdatedAt`、`exportJSON` 双重脱敏与完整 `SyncAdapter`（拉取合并推送、防抖 2.5s 自动同步、错误显式抛出）；
+  4. 在 `js/adaptive.js` 接入分数时间戳及 `weakTags`/`memoryNotes` 软删除标记；
+  5. 在 `js/app.js` 新增设置页「云同步」卡片、启动自动同步与事件监听，同步升级 `APP_VERSION = "v1.1.0"`。
+- **未完成 / 待用户操作**：
+  1. 坚果云目录建档 + Cloudflare Worker 在线部署与填入真实 `WEBDAV_PASS` / `SYNC_TOKEN` 后，进行真实双端（电脑 + 手机）联调；
+  2. Phase 2（实用语法模块等）待用户后续拍板。
+- **已知风险 / 阻断项**：无代码阻断项；远端 Cloudflare Worker ↔ 坚果云真实网络请求待用户按 `sync-worker/DEPLOY.md` 部署后在线实测（当前自动化单测已覆盖 Worker 全 HTTP 分支）。
+
+### [规则 7 · 验收留证]
+- **自动化校验**：
+  - `node --check` 全部 7 个前端 JS 文件 → `SYNTAX_OK`；
+  - `verify_sync.js` → `ALL_SYNC_ASSERTIONS_PASSED`（覆盖设置/成绩/连续天数 LWW、手动降级校准、`exportJSON` 脱敏、`tombstones` 软删除与复活/30 天过期清理、`SyncAdapter` 空远端初始化/拉取合并/401 报错）；
+  - `verify_worker.mjs` → `ALL_WORKER_ASSERTIONS_PASSED`（覆盖 `OPTIONS` CORS、`500` 缺环境变量、`401` 鉴权、`404 REMOTE_EMPTY`、`200 GET`、`400` 坏 JSON、`409 WEBDAV_DIR_MISSING`、`200 PUT`）；
+  - `verify_blockers.js` → `ALL_BLOCKER_REGRESSION_ASSERTIONS_PASSED`；
+  - `verify_unit.js` → `ALL_UNIT_ASSERTIONS_PASSED`；
+  - `verify_contracts.js` → `CONTRACT_AND_SPEC_CROSSCHECK_PASSED`。
+- **双视口浏览器实测（`1280×800` + `390×844`，`http://127.0.0.1:8765/index.html`）**：
+  - 全程 **0 console error / 0 page error**；
+  - 设置页「云同步」卡片完整渲染，口令显隐切换保留未保存值，空配置点「测试连接」显式报错不伪装成功，「关于」卡片显示 `v1.1.0 · 2026-12-19`；
+  - 手机端 `390×844` 在 Dashboard 与 Settings 横向滚动差值均为 `0`。
 

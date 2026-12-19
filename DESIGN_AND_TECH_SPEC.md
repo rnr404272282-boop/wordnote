@@ -1,8 +1,8 @@
-# LexiFlow · 设计方案与技术规范（Single Source of Truth）
+# WordNote · 设计方案与技术规范（Single Source of Truth）
 
-> **规范版本**：`v1.0.0`（对应 `schemaVersion: 1`，Phase 1 MVP 已验收基线）  
-> **生效日期**：2026-12-18  
-> **配套文件**：[AGENTS.md](./AGENTS.md)（常驻规则与双窗口协作规范） · [HANDOFF.md](./HANDOFF.md)（阶段状态、基线与交接尾注）
+> **规范版本**：`v1.1.0`（对应 `schemaVersion: 1`，含 Phase 1.5 坚果云 WebDAV 云同步基线）  
+> **生效日期**：2026-12-19  
+> **配套文件**：[AGENTS.md](./AGENTS.md)（常驻规则与双窗口协作规范） · [HANDOFF.md](./HANDOFF.md)（阶段状态、基线与交接尾注） · [CHANGELOG.md](./CHANGELOG.md)（版本更新记录）
 
 ---
 
@@ -31,9 +31,10 @@
 
 | 阶段 | 状态 | 核心交付范围 | 关键边界 |
 | :--- | :--- | :--- | :--- |
-| **Phase 1 (MVP)** | **已完成并冻结基线** | 响应式跨端外壳、IndexedDB/localStorage 存储与 JSON 备份、动态难度引擎与双层易错记忆、UK/US 双引擎发音、OpenAI 兼容客户端、**单词模块全功能**（学新词/复习/听写/今日短文/词库）、**造句实战核心版**（联动今日词） | 不含语法模块、云端自动同步与 Service Worker 离线脚本缓存 |
+| **Phase 1 (MVP)** | **已完成并冻结基线（v1.0.3）** | 响应式跨端外壳、IndexedDB/localStorage 存储与 JSON 备份、动态难度引擎与双层易错记忆、UK/US 双引擎发音、OpenAI 兼容客户端、**单词模块全功能**（学新词/复习/听写/今日短文/词库）、**造句实战核心版**（联动今日词）、文案去 AI 化与极简 SVG 图标、设置页「关于」卡片 | 不含语法模块、云端自动同步与 Service Worker 离线脚本缓存 |
+| **Phase 1.5（云同步专项 · v1.1.0）** | **已完成并验收基线** | **坚果云 WebDAV 跨端同步**（经 Cloudflare Worker 免费代理转发，解决浏览器 CORS）、统一 `mergeStates(local, remote)`（同时修复手动 JSON 合并漏同步成绩与接口设置的问题）、30 天软删除 `tombstones`、打开自动拉取 + 改动防抖推送 + 手动立即同步 | 全量同步包含 `apiKey`（存于用户私有坚果云文件）；`workerUrl` 与 `syncToken` 仅存本机浏览器 |
 | **Phase 2** | **待启动** | **实用语法模块**（`js/modules/grammar.js` -> `EL.Grammar`：20+ 高频实用语法地图 + AI 场景讲义/中式对比/模板/微测验 + 一键带入造句）、词+语法双目标造句、网页 `SpeechRecognition` 语音输入、短文阅读理解题 | 新增 `grammarProgress` 必须向后兼容 `schemaVersion: 1`；不得修改既有 Phase 1 单词/造句公开签名 |
-| **Phase 3** | **规划中** | 零成本跨端云同步（以 GitHub Gist 实现 `EL.Store.SyncAdapter` 替换）、Service Worker 离线复习/听写缓存、能力成长可视化看板 | 云同步必须复用条目 `updatedAt` Last-Write-Wins 合并机制 |
+| **Phase 3** | **规划中** | Service Worker 离线复习/听写缓存、能力成长可视化看板 | 复用 `SyncAdapter` 与条目 `updatedAt` 合并机制 |
 
 ---
 
@@ -50,6 +51,9 @@ d:\App\english study\
 ├── HANDOFF.md                # 阶段状态账本、基线记录与标准交接尾注
 ├── index.html                # 单页外壳、响应式导航与全局弹窗/Toast 容器
 ├── manifest.json             # PWA 清单配置
+├── sync-worker/              # [v1.1.0 提案新增] Cloudflare Worker 坚果云 WebDAV 代理（仅部署用，网页不直接引入）
+│   ├── worker.js             # 代理脚本：Bearer 口令校验 + CORS + 转发 GET/PUT 至坚果云
+│   └── DEPLOY.md             # 免费部署与环境变量配置说明
 ├── css/
 │   └── style.css             # Mobile-First 响应式样式系统（light/dark 主题）
 └── js/
@@ -85,7 +89,10 @@ d:\App\english study\
 4. **Chrome TTS 15 秒防截断**：整句与长短文朗读必须经 `EL.Speech.speakText()` 按句号/长度（`<=180` 字符）分段串行播放，并通过单调递增 `sessionId` 防止异步音频竞态。
 5. **推理模型与第三方代理兼容**：`EL.LLM.extractJSON()` 必须先剥离 `<think>[\s\S]*?<\/think>` 标签并修复尾随逗号；请求体保持标准 `{ model, messages, temperature, max_tokens }`，不强制附加部分代理不支持的 `response_format`。
 6. **省 Token 画像预算**：`EL.Adaptive.buildLearnerContext()` 注入给 LLM 的学习者画像（CEFR 分、口音、Top 5 易错标签、最近 5 条记忆备忘，及可选最多 80 个已学排除词）须保持紧凑，不发送全量历史日志。
-7. **API Key 隐私**：密钥仅保存在本机浏览器；`EL.Store.exportJSON(false)` 默认清空 `settings.apiKey`。
+7. **API Key 隐私与同步边界**：
+   - 手动导出备份 `EL.Store.exportJSON(false)` 仍**默认清空** `settings.apiKey` 与 `settings.sync.syncToken`；
+   - **云端同步例外（用户已在 v1.1.0 显式确认）**：坚果云私有 WebDAV 同步载荷**全量包含** `settings.apiBaseUrl`、`settings.model`、`settings.apiKey`、`accent`、`speechRate`、`dailyNewGoal`、`theme`，以便手机免重填；但 `settings.sync.workerUrl`、`settings.sync.syncToken`、`settings.sync.lastSyncAt` 仅保留在各设备本地，**绝不写入云端文件**；
+   - 坚果云账号与应用密码仅保存在 Cloudflare Worker Secrets 中，**严禁**写入前端代码或浏览器存储。
 
 ---
 
@@ -103,7 +110,7 @@ d:\App\english study\
 | `STATE_KEY` | `"app_state"` | 主状态键名 |
 | `LS_FALLBACK_KEY` | `"english_learner_state_v1"` | IndexedDB 不可用时的 `localStorage` 回退键名 |
 
-### 4.2 状态树 Schema v1（精确字段定义）
+### 4.2 状态树 Schema v1（精确字段定义 · v1.1.0 向后兼容扩展）
 
 ```json
 {
@@ -116,8 +123,11 @@ d:\App\english study\
     "speechRate": 1.0,
     "dailyNewGoal": 6,
     "theme": "light",
+    "updatedAt": 0,
     "sync": {
       "provider": "none",
+      "workerUrl": "",
+      "syncToken": "",
       "gistId": "",
       "lastSyncAt": 0
     }
@@ -128,10 +138,12 @@ d:\App\english study\
     "outputScore": 25,
     "vocabStreak": 0,
     "vocabWrongStreak": 0,
+    "scoresUpdatedAt": 0,
     "streakDays": 0,
     "lastStudyDate": "",
     "todayLearnedCount": 0,
     "todayDate": "YYYY-MM-DD",
+    "streakUpdatedAt": 0,
     "weakTags": {
       "<tagKey>": {
         "label": "中文易错标签",
@@ -167,7 +179,7 @@ d:\App\english study\
     {
       "id": "art_<ts>_<rand>",
       "title": "Article Title",
-      "style": "趣味故事",
+      "style": "日常故事",
       "targetWords": ["word1", "word2"],
       "content": "English body...",
       "translation": "中文译文...",
@@ -188,13 +200,22 @@ d:\App\english study\
       "createdAt": 1700000000000,
       "updatedAt": 1700000000000
     }
-  ]
+  ],
+  "tombstones": {
+    "words": { "<lowercase_key>": 1700000000000 },
+    "articles": { "<articleId>": 1700000000000 },
+    "sentenceLogs": { "<logId>": 1700000000000 },
+    "weakTags": { "<tagKey>": 1700000000000 },
+    "memoryNotes": { "<exactNoteText>": 1700000000000 }
+  }
 }
 ```
 
 **上限与兼容性约束**：
 - `weakTags[k].examples` 上限 5 条；`profile.memoryNotes` 上限 8 条；`articles` 上限 40 篇；`sentenceLogs` 上限 80 条。
 - `words[k].status` 仅允许 `"learning"` 或 `"mastered"`；`sentenceLogs[].mode` 仅允许 `"free"` 或 `"dialogue"`。
+- **v1.1.0 向后兼容新增字段**：`settings.updatedAt`（默认 `0`）、`settings.sync.provider`（新增枚举值 `"webdav-proxy"`，与原 `"none"` 并存）、`settings.sync.workerUrl`、`settings.sync.syncToken`、`profile.scoresUpdatedAt`（默认 `0`）、`profile.streakUpdatedAt`（默认 `0`）、`tombstones`（默认五个空对象 `{}`）。所有旧版 `v1.0.x` 备份经 `normalizeState()` 自动补齐默认值，无需升级 `schemaVersion`。
+- `tombstones` 软删除标记保留 **30 天**（`30 * 24 * 60 * 60 * 1000` ms），到期在 `normalizeState()` / 合并时自动清理；若某条目在删除时间之后被重新添加（`item.updatedAt > deletedAt`），则清除对应 tombstone 并保留新条目。
 - Phase 2 新增字段（如 `grammarProgress`）必须通过 `normalizeState()` 向后兼容缺省初始化，不得修改或删除以上任何既有键名。
 
 ### 4.3 模块公开 API 签名契约
@@ -202,7 +223,7 @@ d:\App\english study\
 | 命名空间 | 冻结公开符号与签名 |
 | :--- | :--- |
 | **全局工具** | `EL.escapeHtml(str)` · `EL.todayStr(d)` |
-| **`EL.Store`** | `init()` · `getState()` · `save()` · `updateSettings(partial)` · `upsertWord(wordObj, opts)` · `getWord(key)` · `deleteWord(key)` · `getAllWords()` · `getTodayWords()` · `getDueWords()` · `getWeakWords(limit)` · `addArticle(article)` · `deleteArticle(id)` · `addSentenceLog(log)` · `recordStudyActivity(shouldSave)` · `exportJSON(includeApiKey)` · `importJSON(rawStr, mode)` · `clearAll()` · `loadSampleData()` · `SyncAdapter: { provider, push(), pull() }` |
+| **`EL.Store`** | `init()` · `getState()` · `save()` · `updateSettings(partial)` · `upsertWord(wordObj, opts)` · `getWord(key)` · `deleteWord(key)` · `getAllWords()` · `getTodayWords()` · `getDueWords()` · `getWeakWords(limit)` · `addArticle(article)` · `deleteArticle(id)` · `addSentenceLog(log)` · `recordStudyActivity(shouldSave)` · `exportJSON(includeApiKey)` · `importJSON(rawStr, mode)` · `clearAll()` · `loadSampleData()` · `SyncAdapter: { provider, isConfigured(), push(payload), pull(), syncNow(opts), schedulePush(), testConnection(overrideSync), getStatus() }` *(v1.1.0 提案扩展 `SyncAdapter` 内部方法，`EL.Store` 顶层方法名零变更)* |
 | **`EL.Adaptive`** | `scoreToCEFR(score)` · `cefrToSeedScore(level)` · `recordVocabResult(wordKey, outcome, opts)` · `recordSentenceResult(feedback, targetWords)` · `addWeakTag(key, label, example, skipSave)` · `removeWeakTag(key)` · `addMemoryNote(note, skipSave)` · `removeMemoryNote(index)` · `getTopWeakTags(limit)` · `computeSpellingDiff(typed, expected)` · `buildLearnerContext(opts)` |
 | **`EL.Speech`** | `stop()` · `isSpeaking()` · `speakWord(word, accentOverride, onEnd)` · `speakText(text, accentOverride, onEnd)` · `getVoiceDiagnostics()` |
 | **`EL.LLM`** | `API_PRESETS` · `resolveEndpoint(baseUrl)` · `extractJSON(rawText)` · `chatJSON({ systemPrompt, userPrompt, temperature, maxTokens, overrideConfig })` · `testConnection(overrideConfig)` · `generateWords({ topic, count })` · `generateContextQuiz({ wordObj })` · `generateArticle({ targetWords, style })` · `generateScenario({ targetWords, mode })` · `evaluateSentence({ userInput, targetWords, scenario, mode })` |
@@ -234,6 +255,50 @@ d:\App\english study\
 - **单词子页枚举 (`[data-subtab]`)**：`"learn" | "review" | "dictation" | "article" | "wordbook"`
 - **关键交互样式类**：`.diff-ok`, `.diff-del`, `.diff-ins`, `.target-word-hl`, `.modal-card`（`EL.App.openModal` 必须带 `role="dialog" aria-modal="true"`），主题属性 `[data-theme="light" | "dark"]`。
 
+### 4.6 坚果云 WebDAV 云同步代理与合并契约（v1.1.0 提案新增）
+
+1. **统一合并函数 `mergeStates(local, remote)`（同时驱动 `importJSON("merge")` 与 `SyncAdapter.syncNow()`）**：
+   - **`tombstones`**：五个集合各自按条目取较新删除时间戳 `Math.max(localTs, remoteTs)`，并剔除超过 30 天的过期标记。
+   - **`words` / `articles` / `sentenceLogs`**：按唯一 `key` / `id` 执行 Last-Write-Wins（`updatedAt` 较新者胜出）；若 `tombstoneTs >= item.updatedAt` 则从结果删除，若 `item.updatedAt > tombstoneTs` 则保留条目并清除对应 tombstone。
+   - **`profile` 成绩分数**（`vocabScore`、`grammarScore`、`outputScore`、`vocabStreak`、`vocabWrongStreak`）：比较 `profile.scoresUpdatedAt`，时间戳较新的一侧整体胜出（手动校准降级不会被旧设备高分覆盖）。
+   - **`profile` 连续学习与今日计数**（`lastStudyDate`、`streakDays`、`todayDate`、`todayLearnedCount`）：
+     - 若一侧 `lastStudyDate` 更晚，取该侧 `lastStudyDate` 与 `streakDays`；若相等取 `Math.max(streakDays)`；
+     - 若一侧 `todayDate` 更晚，取该侧 `todayDate` 与 `todayLearnedCount`；若相等取 `Math.max(todayLearnedCount)`；
+     - `streakUpdatedAt` 取 `Math.max(...)`。
+   - **`profile.weakTags`**：若 `tombstoneTs >= tag.lastSeenAt` 则移除；否则保留较新 `lastSeenAt`、`Math.max(count)` 及去重后最近 5 条 `examples`。
+   - **`profile.memoryNotes`**：合并去重并剔除存在于 `tombstones.memoryNotes` 的文本，保留最近 8 条。
+   - **`settings`（同步子集：`apiBaseUrl`、`model`、`apiKey`、`accent`、`speechRate`、`dailyNewGoal`、`theme`）**：
+     - 若远端 `settings.updatedAt > 本地 settings.updatedAt`，应用远端同步子集；
+     - 若时间戳相等且本地 `apiKey` 为空、远端非空，补入远端 `apiKey`；
+     - `settings.sync.workerUrl`、`settings.sync.syncToken`、`settings.sync.provider`、`settings.sync.lastSyncAt` **永远保留本机值**，不参与覆盖或上传。
+   - **写入时间戳触发点**：
+     - `EL.Store.updateSettings(partial)` 在改动任意同步字段（非纯 `sync` 键）时刷新 `settings.updatedAt = Date.now()`；
+     - `EL.Adaptive.recordVocabResult()`、`EL.Adaptive.recordSentenceResult()` 及设置页手动校准 CEFR 起点时刷新 `profile.scoresUpdatedAt = Date.now()`；
+     - `EL.Store.recordStudyActivity()` 及 `todayLearnedCount` 变更时刷新 `profile.streakUpdatedAt = Date.now()`；
+     - `EL.Store.deleteWord()` / `deleteArticle()` / `EL.Adaptive.removeWeakTag()` / `EL.Adaptive.removeMemoryNote()` 写入对应 `tombstones` 时间戳（仅当用户显式操作时记录，且合并时传 `{ skipSync: true }` 防止死循环推送）。
+
+2. **Cloudflare Worker 代理 HTTP 契约（`sync-worker/worker.js`）**：
+   - **环境变量（Worker Secrets）**：
+     - `WEBDAV_URL`：坚果云目标 JSON 文件完整地址（例如 `https://dav.jianguoyun.com/dav/WordNote/wordnote-state.json`）
+     - `WEBDAV_USER`：坚果云登录邮箱
+     - `WEBDAV_PASS`：坚果云「应用专用密码」（非登录密码）
+     - `SYNC_TOKEN`：用户自定义的同步口令（客户端通过 `Authorization: Bearer <SYNC_TOKEN>` 传递）
+     - `ALLOWED_ORIGIN`（可选）：允许跨域访问的前端 Origin（如 `https://yourname.github.io`；未设置时响应 `*`）
+   - **接口端点**：
+     - `OPTIONS *` → 返回 `204` 及 CORS 响应头（允许 `GET, PUT, OPTIONS` 与 `Content-Type, Authorization`）。
+     - 鉴权：非 `OPTIONS` 请求必须校验 `Authorization: Bearer <SYNC_TOKEN>`（恒定时间比对）；缺失或错误返回 `401` `{ "error": "Unauthorized" }`。
+     - `GET /state` → 转发 `GET`（Basic Auth）至 `WEBDAV_URL`：存在返回 `200` + JSON；远端文件尚未创建返回 `404` `{ "error": "Remote state not found", "code": "REMOTE_EMPTY" }`；其余错误原样透传状态码与 `{ "error": "..." }`。
+     - `PUT /state` → 转发 `PUT`（`Content-Type: application/json; charset=utf-8`）至 `WEBDAV_URL`；若坚果云返回 `404` / `409`（目录尚未创建），直接透传并提示用户在坚果云手动建好目录（不在 Worker 中静默吞错）；成功返回 `200` `{ "ok": true, "updatedAt": <ts> }`。
+   - **严格禁止静默兜底（规则 4）**：网络失败、`401`、`403`、`409`、`429`、`5xx` 必须向前端抛出可读错误并更新 `syncStatus` / Toast，严禁伪装同步成功。
+
+3. **同步触发时机与载荷脱敏规则**：
+   - **打开自动拉取**：`bootstrap()` 完成本地 `EL.Store.init()` 并首屏渲染后，若 `SyncAdapter.isConfigured()`，异步执行一次 `syncNow({ reason: "startup" })`（若远端 `404 REMOTE_EMPTY` 且本地有数据，直接推送初始化远端文件），合并完成后刷新当前界面与顶部徽章。
+   - **改动防抖推送**：用户产生数据写入后（`upsertWord`、`deleteWord`、`addArticle`、`deleteArticle`、`addSentenceLog`、`recordVocabResult`、`recordSentenceResult`、`updateSettings` 同步字段、删除弱项/备忘），通过 `SyncAdapter.schedulePush()` 防抖 **2.5 秒**执行 `syncNow({ reason: "auto" })`（内部始终先 `pull → merge → persist → push`，避免双端并发互相覆盖）。
+   - **手动立即同步**：设置页「云同步」卡片提供「测试连接」与「立即同步」按钮，并展示上次同步时间、状态及最近错误信息。
+   - **脱敏规则**：
+     - 手动导出 `EL.Store.exportJSON(includeApiKey)`：默认 `false` 时清空 `settings.apiKey`，且**始终清空** `settings.sync.syncToken` 与 `settings.sync.workerUrl`。
+     - 云端同步载荷构建函数（内部）：**保留** `settings.apiBaseUrl`、`settings.model`、`settings.apiKey`、`accent`、`speechRate`、`dailyNewGoal`、`theme`，**剥离** `settings.sync.workerUrl`、`settings.sync.syncToken`、`settings.sync.lastSyncAt`。
+
 ---
 
 ## 5. 统一验收标准与校验命令清单
@@ -258,3 +323,4 @@ d:\App\english study\
 | 版本 | 日期 | 变更执行方 | 变更内容与原因 | 影响文件范围 | 审计/用户确认 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `v1.0.0` | 2026-12-18 | 初始设计与开发模型 | 确立 Phase 1 MVP 架构、Schema v1 与全部冻结契约 | 全仓库（基线建立） | 已验收基线 |
+| `v1.1.0` | 2026-12-19 | Gemini 4 Helium | 新增坚果云 WebDAV + Cloudflare Worker 代理全量同步方案（含 `apiKey` 上云、成绩与设置时间戳 LWW、`tombstones` 30 天软删除、统一 `mergeStates` 修复手动 JSON 导入漏同步成绩与设置） | `DESIGN_AND_TECH_SPEC.md`、`js/store.js`、`js/adaptive.js`、`js/app.js`、`sync-worker/worker.js`、`sync-worker/DEPLOY.md`、`CHANGELOG.md`、`HANDOFF.md` | 已实现并验收（`ff00e42`） |

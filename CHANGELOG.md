@@ -9,7 +9,8 @@
 
 | 版本 | 日期 | Git 标签 | 关联提交 | Schema | 核心主题 |
 | :--- | :--- | :--- | :--- | :---: | :--- |
-| **v1.0.3** | 2026-12-19 | `v1.0.3` | `efc6ca4` + 留档提交 | `v1` | 设置页新增「关于」卡片，对齐应用版本、Schema 与本地数据统计 |
+| **v1.1.0** | 2026-12-19 | `v1.1.0` | `ff00e42` + 留档提交 | `v1` | 坚果云 WebDAV 跨端全量同步（Cloudflare Worker 代理 + `mergeStates` + 30 天软删除） |
+| **v1.0.3** | 2026-12-19 | `v1.0.3` | `efc6ca4`, `4f6a76e` | `v1` | 设置页新增「关于」卡片，对齐应用版本、Schema 与本地数据统计 |
 | **v1.0.2** | 2026-12-19 | `baseline-phase1-copy` | `41b9d29`, `9f9e658` | `v1` | 文案去 AI 化、更名 WordNote、极简 SVG 图标与 Prompt 反套话 |
 | **v1.0.1** | 2026-12-19 | `baseline-phase1-polish` | `4b48006`, `fe9a97f` | `v1` | Phase 1 12 项内部打磨与审计附注 1–4 清零 |
 | **v1.0.0** | 2026-12-19 | `baseline-phase1-audit-fix1` | `f4e9ed9`, `8630216`, `2db2ccc` | `v1` | Phase 1 MVP 正式基线（含治理规范与首轮审计 6 项阻断修复） |
@@ -17,10 +18,10 @@
 **常用版本比对与回滚命令**：
 ```powershell
 # 查看各里程碑差异摘要
-git diff baseline-phase1-audit-fix1..v1.0.3 --stat
+git diff baseline-phase1-audit-fix1..v1.1.0 --stat
 
 # 切换到指定历史基线查看或回滚
-git checkout v1.0.3
+git checkout v1.1.0
 ```
 
 ---
@@ -29,6 +30,25 @@ git checkout v1.0.3
 
 - **Phase 2**：实用语法模块（`EL.Grammar`）、词+语法双目标造句联动、网页原生 `SpeechRecognition` 语音输入、短文阅读理解题。
 - **Phase 3**：基于 GitHub Gist 的免费跨端云同步（替换 `EL.Store.SyncAdapter` 占位）、Service Worker 离线缓存完善、成长趋势可视化。
+
+---
+
+## [v1.1.0] - 2026-12-19 · `v1.1.0`
+
+> **定位**：Phase 1.5 云同步专项——新增坚果云 WebDAV + Cloudflare Worker 代理跨端全量同步，保持 `schemaVersion: 1` 向后兼容与 `EL.Store` 顶层公开签名零变更。  
+> **关联提交**：`ff00e42`（实现与 Worker 脚本）、本版本文档留档提交
+
+### 新增
+- **Cloudflare Worker 免费代理**：新增 `sync-worker/worker.js`（Bearer 恒定时间鉴权、CORS、透明转发 `GET`/`PUT /state` 至坚果云 WebDAV、明确透传 `404 REMOTE_EMPTY` / `409 WEBDAV_DIR_MISSING` 等错误）与 `sync-worker/DEPLOY.md` 分步部署指南。
+- **跨端全量同步 UI**：在「设置」页新增「云同步」卡片（支持关闭/坚果云经代理开关、代理地址、同步口令显隐切换与防丢保存、测试连接、立即同步及状态/错误提示），并更新「关于」版本至 `v1.1.0`。
+- **自动同步与软删除传播**：打开网页自动拉取合并，本地数据变动防抖 2.5 秒执行「拉取 → 合并 → 推送」；新增 30 天 `tombstones`（覆盖单词、短文、造句记录、常错点、学习备忘），防止一端删除的内容在另一端复活。
+
+### 修复与改进
+- **统一合并引擎 `mergeStates(local, remote)`**：同时驱动手动 JSON 导入合并与云端同步，修复旧版手动导入漏合并**成绩分数**（`vocabScore` / `grammarScore` / `outputScore`）、**连续天数/今日计数**以及**接口设置**（`apiBaseUrl` / `model` / `accent` 等）的问题；成绩与设置分别引入 `scoresUpdatedAt`、`updatedAt` 实现精确 Last-Write-Wins（支持手动降级校准）。
+- **脱敏边界**：云端载荷保留 `apiKey`（免除手机重复填写），但严格剥离本机独有的 `workerUrl` 与 `syncToken`；手动导出 `exportJSON(false)` 默认清空 `apiKey` 且始终清空 `workerUrl` / `syncToken`。
+
+### 涉及文件
+- `DESIGN_AND_TECH_SPEC.md`、`sync-worker/worker.js`、`sync-worker/DEPLOY.md`、`js/store.js`、`js/adaptive.js`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md`
 
 ---
 
