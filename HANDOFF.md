@@ -7,16 +7,16 @@
 
 ## 一、当前总览
 
-- **当前所处阶段**：`Phase 1.5 (v1.1.0) 坚果云 WebDAV 云同步完成` — **待监督/审计窗口复审 / 部署 Worker 实测**
-- **下一阶段目标**：`Phase 2` — 实用语法模块（`EL.Grammar`）+ 词/语法双目标造句 + 网页语音输入 + 阅读理解题（**待审计复审通过及用户拍板启动**）
+- **当前所处阶段**：`v1.2.0 统一闪卡式「学新词」与「复习」重设计完成` — **已通过自动化单测与双端浏览器验收（待监督/审计窗口复审）**
+- **下一阶段目标**：`Phase 2` — 实用语法模块（`EL.Grammar`）+ 词/语法双目标造句 + 网页语音输入 + 阅读理解题（**待用户拍板启动**）
 - **版本与回滚基线**：
-  - 分支 `main`，最新提交包含 `ff00e42`（`v1.1.0` 云同步实现与 Worker 脚本）及本交接文档对齐提交。
-  - 最新可回滚基线标签：`v1.1.0`（历史里程碑：`baseline-phase1-audit-fix1`、`baseline-phase1-polish`、`baseline-phase1-copy`、`v1.0.3`）。
+  - 分支 `main`，最新提交包含 `f94c713`（云同步 401 区分与 `https://` 自动补全）、`3dbcc2e`（`v1.2.0` 闪卡实现）及本交接文档对齐提交。
+  - 最新可回滚基线标签：`v1.2.0`（历史里程碑：`baseline-phase1-audit-fix1`、`baseline-phase1-polish`、`baseline-phase1-copy`、`v1.0.3`、`v1.1.0`）。
   - 随时可执行以下命令回滚或比对差异：
     ```powershell
-    git log --oneline -n 10
-    git diff v1.0.3..v1.1.0 --stat
-    git checkout v1.1.0
+    git log --oneline -n 12
+    git diff v1.1.0..v1.2.0 --stat
+    git checkout v1.2.0
     ```
 
 ---
@@ -288,4 +288,49 @@
   - 全程 **0 console error / 0 page error**；
   - 设置页「云同步」卡片完整渲染，口令显隐切换保留未保存值，空配置点「测试连接」显式报错不伪装成功，「关于」卡片显示 `v1.1.0 · 2026-12-19`；
   - 手机端 `390×844` 在 Dashboard 与 Settings 横向滚动差值均为 `0`。
+
+---
+
+## 十、阶段交接记录：v1.2.0 统一闪卡式「学新词」与「复习」重设计（2026-12-19 · 模型：Gemini 4 Helium）
+
+### [规则 3 · 范围锁定]
+- **本次允许修改的文件白名单**：
+  - `DESIGN_AND_TECH_SPEC.md`、`js/store.js`、`js/llm.js`、`js/modules/vocab.js`、`css/style.css`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md`
+- **实际修改文件（均在白名单内）**：
+  - 实现提交 `3dbcc2e`：`js/store.js`、`js/llm.js`、`js/modules/vocab.js`、`css/style.css`、`js/app.js`
+  - 留档提交：`DESIGN_AND_TECH_SPEC.md`、`CHANGELOG.md`、`HANDOFF.md`
+- **未触碰文件**：`AGENTS.md`、`index.html`、`manifest.json`、`js/adaptive.js`、`js/speech.js`、`js/modules/sentence.js`、`sync-worker/*`；全部 `EL.*` 顶层导出键名与 `Schema v1` 兼容。
+
+### [规则 5 · 交接状态与基线]
+- **可回滚基线**：分支 `main`，标签 `v1.2.0`（实现提交 `3dbcc2e`，另承接前序同步修复 `f94c713`）。
+- **已完成项**：
+  1. 先按规则 2 更新 `DESIGN_AND_TECH_SPEC.md` 至 `v1.2.0`（`dailyNewGoal` 默认 `30` / `[5,60]`、`generateWords` `extraExcludeWords`、独立本机恢复键 `wordnote_active_session_v1`）；
+  2. 移除「学新词」全部主题 chip 与自定义话题输入，实现单一 **`今日学习`** 入口及 `15 / 20 / 30 / 50` 快捷词数与 `5–60` 自定义输入；
+  3. 实现分批流水线生成（`30 → 10 + 10 + 10`，第 1 批返回即开背，后台防重拉取剩余批次，报错显式提示并支持重试）；
+  4. 统一「学新词」与「复习」为同一闪卡引擎（看英文选 4 个不重复中文释义 / 释义不足时退为回忆卡、`不认识`、`1–4 / R / Enter` 快捷键、错词隔 `3–5` 词回炉且答对 1 次出池并保留易错记录）；
+  5. 实现延迟统一结算与 **`提前结算`**（中途不改分不写库不触发云同步，`0` 词作答取消不改分，结算页支持 `再练易错词`、`用本批词读短文`、`去造句` 与 `返回`）；
+  6. `css/style.css` 新增亮/暗主题兼容的极简闪卡样式；`js/app.js` 升级 `APP_VERSION = "v1.2.0"` 并更新看板 Step 1 文案；同步更新 `CHANGELOG.md` 与 `HANDOFF.md`。
+- **未完成项**：无（`v1.2.0` 已全部落地）；Phase 2 实用语法模块待用户后续拍板。
+- **已知风险 / 注意事项**：
+  1. 因本次白名单严禁修改 `index.html`，`<script src="js/...">` 仍未带 `?v=1.2.0` 查询参数；浏览器/手机升级后首次打开如命中旧缓存，请强刷或清除站点缓存一次；
+  2. 真实在线大模型多批次生成 `30` 词（`10 + 10 + 10`）的速度与 JSON 稳定性待用户填入 API Key 实测确认（目前分批与防重已通过模拟 `fetch` 单测验证）。
+
+### [规则 7 · 验收留证]
+- **静态语法与规范校验**：
+  - `node --check` 全部 7 个前端 JS 文件 → `NODE_CHECK_ALL_7_PASSED`；
+  - `js/modules/vocab.js` 与 `js/app.js` 装饰 Emoji 扫描 → `NO_EMOJI`。
+- **自动化测试（6 套全通过，退出码 `0`）**：
+  - `verify_flashcard.js` → `ALL_FLASHCARD_ASSERTIONS_PASSED`（覆盖 `dailyNewGoal` 默认 `30` 与 `[5,60]` 限幅、`generateWords(10)` + `extraExcludeWords` + `maxTokens`、无主题入口、`30 → 10+10+10` 分批与防重、恢复键不泄漏进 `exportJSON`、`0` 词提前结算安全取消、错词回炉隔 `3–5` 词且答对 1 次标记 `已巩固`、答题途中不改分/结束后一次性结算、部分作答提前结算、刷新恢复提示及禁用词/旧文案扫描）；
+  - `verify_sync.js` → `ALL_SYNC_ASSERTIONS_PASSED`；
+  - `verify_worker.mjs` → `ALL_WORKER_ASSERTIONS_PASSED`；
+  - `verify_blockers.js` → `ALL_BLOCKER_REGRESSION_ASSERTIONS_PASSED`（已同步更新 `dailyNewGoal` 上限断言 `10 → 60`）；
+  - `verify_unit.js` → `ALL_UNIT_ASSERTIONS_PASSED`；
+  - `verify_contracts.js` → `CONTRACT_AND_SPEC_CROSSCHECK_PASSED`。
+- **双视口浏览器实测（`1280×800` + `390×844`，`http://127.0.0.1:8765/index.html?v=1.2.0`）**：
+  - 全程 **0 console error / 0 page error**；
+  - 桌面端确认看板 Step 1 显示「一键按水平闪卡学新词」、`学新词` 无主题与自定义话题输入且默认 `30` 词与单按钮 `今日学习`；
+  - 载入 6 个示例词后实测 `复习` 闪卡：第 1 词点 `不认识` 展开解析并标 `已标记易错 · 稍后再考`，第 2 词答对标绿，第 3 词点 `提前结算` 后结算页准确显示 `结算词数 2` / `首次正确率 50%` / `词汇分变化 -1` / `易错词（1 词）` 及 `再练易错词`、`用本批词读短文`、`去造句`、`返回`；
+  - 设置页「关于」显示 `v1.2.0 · 2026-12-19`；
+  - 手机端 `390×844` 下 `学新词` 入口与 `复习` 闪卡均无横向溢出（`overflowCount: 0`）。
+
 

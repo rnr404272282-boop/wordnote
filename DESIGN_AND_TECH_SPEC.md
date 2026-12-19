@@ -1,6 +1,6 @@
 # WordNote · 设计方案与技术规范（Single Source of Truth）
 
-> **规范版本**：`v1.1.0`（对应 `schemaVersion: 1`，含 Phase 1.5 坚果云 WebDAV 云同步基线）  
+> **规范版本**：`v1.2.0`（对应 `schemaVersion: 1`，含统一闪卡学习/复习重构）  
 > **生效日期**：2026-12-19  
 > **配套文件**：[AGENTS.md](./AGENTS.md)（常驻规则与双窗口协作规范） · [HANDOFF.md](./HANDOFF.md)（阶段状态、基线与交接尾注） · [CHANGELOG.md](./CHANGELOG.md)（版本更新记录）
 
@@ -109,6 +109,7 @@ d:\App\english study\
 | `STORE_NAME` | `"kv"` | IndexedDB ObjectStore 名称 |
 | `STATE_KEY` | `"app_state"` | 主状态键名 |
 | `LS_FALLBACK_KEY` | `"english_learner_state_v1"` | IndexedDB 不可用时的 `localStorage` 回退键名 |
+| `SESSION_LS_KEY` | `"wordnote_active_session_v1"` | *(v1.2.0)* 未结算闪卡会话的本机临时恢复键（不进入 `Schema v1`、不上传云同步） |
 
 ### 4.2 状态树 Schema v1（精确字段定义 · v1.1.0 向后兼容扩展）
 
@@ -121,7 +122,7 @@ d:\App\english study\
     "model": "gpt-4o-mini",
     "accent": "en-US",
     "speechRate": 1.0,
-    "dailyNewGoal": 6,
+    "dailyNewGoal": 30,
     "theme": "light",
     "updatedAt": 0,
     "sync": {
@@ -216,6 +217,7 @@ d:\App\english study\
 - `words[k].status` 仅允许 `"learning"` 或 `"mastered"`；`sentenceLogs[].mode` 仅允许 `"free"` 或 `"dialogue"`。
 - **v1.1.0 向后兼容新增字段**：`settings.updatedAt`（默认 `0`）、`settings.sync.provider`（新增枚举值 `"webdav-proxy"`，与原 `"none"` 并存）、`settings.sync.workerUrl`、`settings.sync.syncToken`、`profile.scoresUpdatedAt`（默认 `0`）、`profile.streakUpdatedAt`（默认 `0`）、`tombstones`（默认五个空对象 `{}`）。所有旧版 `v1.0.x` 备份经 `normalizeState()` 自动补齐默认值，无需升级 `schemaVersion`。
 - `tombstones` 软删除标记保留 **30 天**（`30 * 24 * 60 * 60 * 1000` ms），到期在 `normalizeState()` / 合并时自动清理；若某条目在删除时间之后被重新添加（`item.updatedAt > deletedAt`），则清除对应 tombstone 并保留新条目。
+- **v1.2.0 向后兼容说明**：`settings.dailyNewGoal` 默认值调整为 `30`、合法范围放宽至 `[5, 60]`；未结算的闪卡进度独立保存于 `wordnote_active_session_v1`，结算完成后自动清除。
 - Phase 2 新增字段（如 `grammarProgress`）必须通过 `normalizeState()` 向后兼容缺省初始化，不得修改或删除以上任何既有键名。
 
 ### 4.3 模块公开 API 签名契约
@@ -226,7 +228,7 @@ d:\App\english study\
 | **`EL.Store`** | `init()` · `getState()` · `save()` · `updateSettings(partial)` · `upsertWord(wordObj, opts)` · `getWord(key)` · `deleteWord(key)` · `getAllWords()` · `getTodayWords()` · `getDueWords()` · `getWeakWords(limit)` · `addArticle(article)` · `deleteArticle(id)` · `addSentenceLog(log)` · `recordStudyActivity(shouldSave)` · `exportJSON(includeApiKey)` · `importJSON(rawStr, mode)` · `clearAll()` · `loadSampleData()` · `SyncAdapter: { provider, isConfigured(), push(payload), pull(), syncNow(opts), schedulePush(), testConnection(overrideSync), getStatus() }` *(v1.1.0 提案扩展 `SyncAdapter` 内部方法，`EL.Store` 顶层方法名零变更)* |
 | **`EL.Adaptive`** | `scoreToCEFR(score)` · `cefrToSeedScore(level)` · `recordVocabResult(wordKey, outcome, opts)` · `recordSentenceResult(feedback, targetWords)` · `addWeakTag(key, label, example, skipSave)` · `removeWeakTag(key)` · `addMemoryNote(note, skipSave)` · `removeMemoryNote(index)` · `getTopWeakTags(limit)` · `computeSpellingDiff(typed, expected)` · `buildLearnerContext(opts)` |
 | **`EL.Speech`** | `stop()` · `isSpeaking()` · `speakWord(word, accentOverride, onEnd)` · `speakText(text, accentOverride, onEnd)` · `getVoiceDiagnostics()` |
-| **`EL.LLM`** | `API_PRESETS` · `resolveEndpoint(baseUrl)` · `extractJSON(rawText)` · `chatJSON({ systemPrompt, userPrompt, temperature, maxTokens, overrideConfig })` · `testConnection(overrideConfig)` · `generateWords({ topic, count })` · `generateContextQuiz({ wordObj })` · `generateArticle({ targetWords, style })` · `generateScenario({ targetWords, mode })` · `evaluateSentence({ userInput, targetWords, scenario, mode })` |
+| **`EL.LLM`** | `API_PRESETS` · `resolveEndpoint(baseUrl)` · `extractJSON(rawText)` · `chatJSON({ systemPrompt, userPrompt, temperature, maxTokens, overrideConfig })` · `testConnection(overrideConfig)` · `generateWords({ topic, count, extraExcludeWords })` · `generateContextQuiz({ wordObj })` · `generateArticle({ targetWords, style })` · `generateScenario({ targetWords, mode })` · `evaluateSentence({ userInput, targetWords, scenario, mode })` |
 | **`EL.Vocab`** | `render(container, initialSubTab)` · `openSubTab(tab)` · `onLeave()` |
 | **`EL.Sentence`** | `render(container)` · `launchWithWords(wordKeys)` |
 | **`EL.App`** | `navigate(view)` · `updateChrome()` · `toast(message, type)` · `openModal(html)` · `closeModal()` |
@@ -324,3 +326,4 @@ d:\App\english study\
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `v1.0.0` | 2026-12-18 | 初始设计与开发模型 | 确立 Phase 1 MVP 架构、Schema v1 与全部冻结契约 | 全仓库（基线建立） | 已验收基线 |
 | `v1.1.0` | 2026-12-19 | Gemini 4 Helium | 新增坚果云 WebDAV + Cloudflare Worker 代理全量同步方案（含 `apiKey` 上云、成绩与设置时间戳 LWW、`tombstones` 30 天软删除、统一 `mergeStates` 修复手动 JSON 导入漏同步成绩与设置） | `DESIGN_AND_TECH_SPEC.md`、`js/store.js`、`js/adaptive.js`、`js/app.js`、`sync-worker/worker.js`、`sync-worker/DEPLOY.md`、`CHANGELOG.md`、`HANDOFF.md` | 已实现并验收（`ff00e42`） |
+| `v1.2.0` | 2026-12-19 | Gemini 4 Helium | 统一闪卡式「学新词」与「复习」重设计（移除主题选择、单按钮一键开始、默认 30 词分批流水线生成、错词回炉答对 1 次出池、支持提前结算与结束后统一结算成绩画像；`dailyNewGoal` 范围 `[5,60]`、`generateWords` 支持 `extraExcludeWords`、新增本机恢复键 `wordnote_active_session_v1`） | `DESIGN_AND_TECH_SPEC.md`、`js/store.js`、`js/llm.js`、`js/modules/vocab.js`、`css/style.css`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md` | 已实现并验收 |
