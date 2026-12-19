@@ -432,8 +432,11 @@
   }
 
   function resolveWorkerEndpoint(workerUrl) {
-    const clean = String(workerUrl || "").trim().replace(/\/+$/, "");
+    let clean = String(workerUrl || "").trim().replace(/\/+$/, "");
     if (!clean) return "";
+    if (!/^https?:\/\//i.test(clean)) {
+      clean = "https://" + clean;
+    }
     if (/\/state$/i.test(clean)) return clean;
     return clean + "/state";
   }
@@ -911,12 +914,13 @@
         if (res.status === 404 && (!data || data.code === "REMOTE_EMPTY")) {
           return { empty: true, data: null };
         }
-        if (res.status === 401) {
-          throw new Error("同步口令错误 (401)");
+        if (res.status === 401 && data && (data.code === "INVALID_SYNC_TOKEN" || data.error === "Unauthorized")) {
+          throw new Error("同步口令错误 (401)：请核对 Cloudflare Worker 的 SYNC_TOKEN");
         }
         if (!res.ok) {
           const msg = (data && data.error) || raw.slice(0, 160) || `HTTP ${res.status}`;
-          throw new Error(`拉取失败 (${res.status})：${msg}`);
+          const extra = data && data.detail ? `（${String(data.detail).slice(0, 120)}）` : "";
+          throw new Error(`拉取失败 (${res.status})：${msg}${extra}`);
         }
         if (!data || typeof data !== "object" || !data.words || !data.profile) {
           throw new Error("云端数据格式异常，未找到有效的 words / profile");
@@ -950,12 +954,13 @@
           data = JSON.parse(raw);
         } catch (_) {}
 
-        if (res.status === 401) {
-          throw new Error("同步口令错误 (401)");
+        if (res.status === 401 && data && (data.code === "INVALID_SYNC_TOKEN" || data.error === "Unauthorized")) {
+          throw new Error("同步口令错误 (401)：请核对 Cloudflare Worker 的 SYNC_TOKEN");
         }
         if (!res.ok) {
           const msg = (data && data.error) || raw.slice(0, 160) || `HTTP ${res.status}`;
-          throw new Error(`上传失败 (${res.status})：${msg}`);
+          const extra = data && data.detail ? `（${String(data.detail).slice(0, 120)}）` : "";
+          throw new Error(`上传失败 (${res.status})：${msg}${extra}`);
         }
         return { ok: true, updatedAt: (data && data.updatedAt) || Date.now() };
       },

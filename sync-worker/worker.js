@@ -76,7 +76,7 @@ export default {
     const auth = request.headers.get("Authorization") || "";
     const prefix = "Bearer ";
     if (!auth.startsWith(prefix) || !timingSafeEqual(auth.slice(prefix.length), env.SYNC_TOKEN)) {
-      return jsonResponse({ error: "Unauthorized" }, 401, cors);
+      return jsonResponse({ error: "Unauthorized", code: "INVALID_SYNC_TOKEN" }, 401, cors);
     }
 
     const url = new URL(request.url);
@@ -110,6 +110,17 @@ export default {
       }
 
       const text = await upstream.text();
+      if (upstream.status === 401 || upstream.status === 403) {
+        return jsonResponse(
+          {
+            error: "坚果云 WebDAV 鉴权失败，请检查 WEBDAV_USER（登录邮箱）和 WEBDAV_PASS（应用专用密码，非登录密码）",
+            code: "WEBDAV_AUTH_FAILED"
+          },
+          upstream.status,
+          cors
+        );
+      }
+
       if (!upstream.ok) {
         return jsonResponse(
           { error: `WebDAV GET 失败 (${upstream.status})`, detail: text.slice(0, 200) },
@@ -161,6 +172,17 @@ export default {
           {
             error: "坚果云目标目录尚未创建，请先在坚果云新建对应文件夹（例如 WordNote）",
             code: "WEBDAV_DIR_MISSING"
+          },
+          upstream.status,
+          cors
+        );
+      }
+
+      if (upstream.status === 401 || upstream.status === 403) {
+        return jsonResponse(
+          {
+            error: "坚果云 WebDAV 鉴权失败，请检查 WEBDAV_USER（登录邮箱）和 WEBDAV_PASS（应用专用密码，非登录密码）",
+            code: "WEBDAV_AUTH_FAILED"
           },
           upstream.status,
           cors
