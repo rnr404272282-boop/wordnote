@@ -7,16 +7,16 @@
 
 ## 一、当前总览
 
-- **当前所处阶段**：`v1.2.0 统一闪卡式「学新词」与「复习」重设计完成` — **已通过自动化单测与双端浏览器验收（待监督/审计窗口复审）**
+- **当前所处阶段**：`v1.2.1 防虚高词汇评分与估算口径对齐完成` — **已通过自动化单测与双端浏览器验收（待监督/审计窗口复审）**
 - **下一阶段目标**：`Phase 2` — 实用语法模块（`EL.Grammar`）+ 词/语法双目标造句 + 网页语音输入 + 阅读理解题（**待用户拍板启动**）
 - **版本与回滚基线**：
-  - 分支 `main`，最新提交包含 `f94c713`（云同步 401 区分与 `https://` 自动补全）、`3dbcc2e`（`v1.2.0` 闪卡实现）及本交接文档对齐提交。
-  - 最新可回滚基线标签：`v1.2.0`（历史里程碑：`baseline-phase1-audit-fix1`、`baseline-phase1-polish`、`baseline-phase1-copy`、`v1.0.3`、`v1.1.0`）。
+  - 分支 `main`，最新提交包含 `cd86ad3`（`v1.2.1` 防虚高评分与口径对齐）及本交接文档对齐提交。
+  - 最新可回滚基线标签：`v1.2.1`（历史里程碑：`baseline-phase1-audit-fix1`、`baseline-phase1-polish`、`baseline-phase1-copy`、`v1.0.3`、`v1.1.0`、`v1.2.0`）。
   - 随时可执行以下命令回滚或比对差异：
     ```powershell
     git log --oneline -n 12
-    git diff v1.1.0..v1.2.0 --stat
-    git checkout v1.2.0
+    git diff v1.2.0..v1.2.1 --stat
+    git checkout v1.2.1
     ```
 
 ---
@@ -332,5 +332,102 @@
   - 载入 6 个示例词后实测 `复习` 闪卡：第 1 词点 `不认识` 展开解析并标 `已标记易错 · 稍后再考`，第 2 词答对标绿，第 3 词点 `提前结算` 后结算页准确显示 `结算词数 2` / `首次正确率 50%` / `词汇分变化 -1` / `易错词（1 词）` 及 `再练易错词`、`用本批词读短文`、`去造句`、`返回`；
   - 设置页「关于」显示 `v1.2.0 · 2026-12-19`；
   - 手机端 `390×844` 下 `学新词` 入口与 `复习` 闪卡均无横向溢出（`overflowCount: 0`）。
+
+---
+
+## 十一、待实施提案与接手任务：`v1.2.1` 防虚高词汇评分调整（2026-12-19 · 仅文档修订）
+
+> [!IMPORTANT]
+> 本次仅修改 `DESIGN_AND_TECH_SPEC.md` 与 `HANDOFF.md`（**未修改任何业务代码**），工作区当前基于干净标签 `v1.2.0`（`d94ac0a`）。请下一开发模型先执行 `AGENTS.md` 规则 6 只读对齐，复述白名单与基线后再动工。
+
+### 1. 问题复现与根因
+- **实测现象**：用户在 `v1.2.0` 复习闪卡中仅完成 `总作答 9 次`，结算页即显示 `词汇等级 B2 → C1`。
+- **根因（[js/adaptive.js](./js/adaptive.js)）**：
+  1. 连对 `vocabStreak >= 3` 后每词直接 `+2.5` 分（9 次全对最多 `+20.5` 分）；
+  2. 未参考单词 `cefr` 难度差值（`A2` 简单词与 `C1` 难词加分相同）；
+  3. 无高段位阻尼、无自由复习/已掌握词降权、无单轮净变化封顶。
+- **后果**：虚高 `C1` 经 `buildLearnerContext()` 传给 LLM 后，会错误拉高后续生词难度。
+
+### 2. 已写入 SSOT 的目标规格
+- 完整公式与边界见 [DESIGN_AND_TECH_SPEC.md](./DESIGN_AND_TECH_SPEC.md) 第 4.3 节「防虚高词汇评分规则（`v1.2.1-draft` 提案）」。
+- 核心要点：
+  1. 基础分收敛：`easy +0.7` / `good +0.5` / `hard +0.1` / `again -0.8`（连错 ≥3 次 `-1.1`），连对 ≥5 次仅额外 `+0.1`；
+  2. 词级难度权重 `diffMult`（答对简单词 `0.1`，低一档 `0.35`，同档 `0.7`，`i+1` `1.0`，高两档+ `1.2`，缺失 `cefr` 保守 `0.5`；答错简单词 `1.2`，超纲词 `0.5`）；
+  3. 高段位正向阻尼 `bandDamp`（`A1:1.0` → `C2:0.2`）；
+  4. 自由复习（`opts.isFreePractice`）正向 `× 0.25`，已掌握词（`status === "mastered"`）正向 `× 0.2`；
+  5. `vocab.js` `settleSession()` 传入 `{ isFreePractice: Boolean(session.isFreePractice) }`，并对单轮净变化封顶（学新词 / 到期复习 `[-3.0, +2.5]`，自由复习 `[-3.0, +0.5]`）；
+  6. UI 口径明确为「估算等级 / 动态练习分」（非真实词汇量测评），设置页 `#set-cefr-seed` 选项补齐参考认知词量区间（如 `C1 ~8k–10k+`）；
+  7. `js/app.js` 升级 `APP_VERSION = "v1.2.1"` 并同步 `CHANGELOG.md`、将 `DESIGN_AND_TECH_SPEC.md` 状态由 `v1.2.1-draft` 转为 `v1.2.1`、打标签 `v1.2.1`。
+
+### 3. [规则 3 · 范围锁定] 下一模型允许修改的精确文件白名单
+- **允许修改**：
+  - `js/adaptive.js`（仅调整 `recordVocabResult()` 评分计算逻辑；SM-2 与 `recordSentenceResult()` 保持不变）
+  - `js/modules/vocab.js`（仅调整 `settleSession()` 传入 `isFreePractice` + 单轮净变化封顶 + 结算页估算等级提示）
+  - `js/app.js`（仅升级 `APP_VERSION = "v1.2.1"`、看板/设置页估算等级提示与 `#set-cefr-seed` 参考词量文案）
+  - `DESIGN_AND_TECH_SPEC.md`（验收后将 `v1.2.1-draft` 状态改为已实现并验收）
+  - `CHANGELOG.md`（追加 `v1.2.1` 记录）
+  - `HANDOFF.md`（追加 `v1.2.1` 交接尾注）
+- **严禁触碰**：`AGENTS.md`、`index.html`、`manifest.json`、`css/style.css`、`js/store.js`、`js/speech.js`、`js/llm.js`、`js/modules/sentence.js`、`sync-worker/*`。
+- **契约冻结提醒**：`EL.*` 全部顶层导出名、`Schema v1` 字段名、`wordnote_active_session_v1`、`recordVocabResult(wordKey, outcome, opts)` 参数个数与返回对象结构均不得变更。
+
+### 4. [规则 7 · 验收留证要求] 下一模型完成时必跑校验
+1. `node --check` 覆盖 `js/` 下全部 7 个 JS 文件（退出码 `0`）。
+2. 新增防虚高单测（外部 scratch 目录），至少断言以下 7 项：
+   - `B2 (65)` 到期复习连对 9 个 `B2` 词：增量明显收敛（约 `+1.8`），结果仍在 `B2`，绝不跳升 `C1`；
+   - `A2 (28)` 连续答对 30 个 `B1 (i+1)` 新词：单轮经 `settleSession()` 封顶后增量 `<= +2.5`；
+   - `B2 (65)` 答对 `A2` 简单词：`delta` 为 `0.0`（或远小于同档/高档词）；
+   - `B2 (65)` 自由复习（`isFreePractice: true`）：单轮净增 `<= +0.5`；
+   - `status === "mastered"` 词再次答对：正向增量明显低于 `learning` 同级词；
+   - `word.cefr` 缺失/非法时走中性保守系数 `0.5`，不抛异常也不误按高难词加分；
+   - `vocabScore = 0` 答错仍夹紧为 `0`（零值不触发 falsy 默认值），`A2 (28)` 答错 `B2` 超纲词扣分轻于答错 `A1` 简单词。
+3. **已知需同步更新的旧测试断言**：
+   - `verify_blockers.js` 中 `st.profile.vocabScore = null; recordVocabResult("zed", "good")` 旧断言为 `newScore >= 29`，新规则下 `zed` 缺 `cefr`（`28 + 0.5 * 0.5 * 0.85 = 28.2`），须同步改为 `newScore > 28 && newScore < 29` 并说明原因；
+   - `verify_unit.js` / `verify_flashcard.js` 中若断言旧 `+1.5` / `+2.5` 幅度，需同步按新规则更新；
+   - `verify_contracts.js`、`verify_sync.js`、`verify_worker.mjs` 须继续原样全过。
+4. 双视口浏览器复测（`1280×800` + `390×844`）：0 console error、0 横向溢出，确认「设置 → 关于」显示 `v1.2.1`、`#set-cefr-seed` 显示参考词量区间、载入示例词完成复习结算后等级不会畸变飙升。
+
+---
+
+## 十二、阶段交接记录：v1.2.1 防虚高词汇评分与估算口径对齐（2026-12-19 · 模型：Gemini 4 Helium）
+
+### [规则 3 · 范围锁定]
+- **本次允许修改的文件白名单**：
+  - `js/adaptive.js`、`js/modules/vocab.js`、`js/app.js`、`DESIGN_AND_TECH_SPEC.md`、`CHANGELOG.md`、`HANDOFF.md`
+- **实际修改文件（均在白名单内）**：
+  - 实现提交 `cd86ad3`：`js/adaptive.js`、`js/modules/vocab.js`、`js/app.js`
+  - 留档提交：`DESIGN_AND_TECH_SPEC.md`、`CHANGELOG.md`、`HANDOFF.md`
+- **未触碰文件**：`AGENTS.md`、`index.html`、`manifest.json`、`css/style.css`、`js/store.js`、`js/speech.js`、`js/llm.js`、`js/modules/sentence.js`、`sync-worker/*`；全部 `EL.*` 顶层导出、`Schema v1`、`wordnote_active_session_v1`、`recordVocabResult(wordKey, outcome, opts)` 参数个数与返回对象结构零变更。
+
+### [规则 5 · 交接状态与基线]
+- **可回滚基线**：分支 `main`，标签 `v1.2.1`（实现提交 `cd86ad3`）。
+- **已完成项**：
+  1. 按 `AGENTS.md` 规则 6 完成只读对齐并复述基线、白名单与阻断项后开工；
+  2. 在 `js/adaptive.js` 实现收敛基础分、词级难度权重 `diffMult`（缺失/非法 `cefr` 保守 `0.5`，原型键用 `hasOwnProperty` 防护）、高段阻尼 `bandDamp`、自由复习 `× 0.25` 与结算前 `mastered` 词 `× 0.2`（SM-2 与 `recordSentenceResult()` 未改动）；
+  3. 在 `js/modules/vocab.js` 的 `settleSession()` 传入 `{ isFreePractice: Boolean(session.isFreePractice) }` 并对单轮净变化封顶（学新词 / 到期复习 `[-3.0, +2.5]`，自由复习 `[-3.0, +0.5]`），结算页明确标注「估算等级 / 动态练习分，非真实词汇量测评」；
+  4. 在 `js/app.js` 升级 `APP_VERSION = "v1.2.1"`，看板改为「估算词汇等级 / 估算表达等级 · 动态练习分」，设置页 `#set-cefr-seed` 补齐 `A1–C2` 参考认知词量区间；
+  5. 同步将 `DESIGN_AND_TECH_SPEC.md` 由 `v1.2.1-draft` 转为 `v1.2.1`（已实现并验收），更新 `CHANGELOG.md` 与 `HANDOFF.md` 并打标签 `v1.2.1`。
+- **未完成项**：无（`v1.2.1` 已全部落地）；Phase 2 待用户拍板。
+- **已知观察 / 非阻断事项**：
+  1. `js/store.js:507`（本轮白名单外，未修改）在 `upsertWord()` 时会把缺省 `cefr` 默认写入 `"B1"`；因此通过 `upsertWord` 写入的 `zed` 在 `A2 (28)` 答对时为 `28 + round1(0.5*1.0*0.85) = 28.4`（若存量记录 `cefr` 真为空/非法，`adaptive.js` 仍严格按保守系数 `0.5` 计算为 `28.2`）；
+  2. 本轮未改 `index.html`，`<script>` 仍未带 `?v=1.2.1`，客户端首次打开若命中旧缓存请强刷一次。
+
+### [规则 7 · 验收留证]
+- **静态语法与规范校验**：
+  - `node --check` 全部 7 个前端 JS 文件 → `NODE_CHECK_ALL_7_PASSED`；
+  - `js/adaptive.js`、`js/modules/vocab.js`、`js/app.js` 表情符号扫描 → `NO_EMOJI`。
+- **自动化测试（7 套全通过，退出码 `0`）**：
+  - `verify_anti_inflation.js` → `ALL_ANTI_INFLATION_ASSERTIONS_PASSED`（覆盖 `B2 (65)` 连对 9 个 `B2` 词 `+1.8` 稳居 `B2`、`A2 (28)` 30 个 `B1` 新词单轮封顶 `+2.5 → 30.5`、`B2` 答对 `A2` 增量 `0.0`、自由复习单轮 `<= +0.5`、`mastered` 词 `0.1 < learning 0.6`、空/非法 `cefr` 保守 `0.5` 增量 `+0.2`、`vocabScore=0` 答错夹紧 `0` 且超纲词 `-0.4` 轻于简单词 `-1.0`、连错第 3 次 `-1.1` 及 `app.js` 文案/版本检查）；
+  - `verify_flashcard.js` → `ALL_FLASHCARD_ASSERTIONS_PASSED`（同步 `APP_VERSION` 断言为 `v1.2.1`）；
+  - `verify_sync.js` → `ALL_SYNC_ASSERTIONS_PASSED`；
+  - `verify_worker.mjs` → `ALL_WORKER_ASSERTIONS_PASSED`；
+  - `verify_blockers.js` → `ALL_BLOCKER_REGRESSION_ASSERTIONS_PASSED`（同步 `rNull` 断言为 `newScore > 28 && newScore < 29`，注释如实说明 `store.js:507` 默认 `"B1"` → `28.4`）；
+  - `verify_unit.js` → `ALL_UNIT_ASSERTIONS_PASSED`；
+  - `verify_contracts.js` → `CONTRACT_AND_SPEC_CROSSCHECK_PASSED`。
+- **双视口浏览器实测（`1280×800` + `390×844`，`http://127.0.0.1:8765/index.html?v=1.2.1`）**：
+  - 全程 **0 console error / 0 page error**；
+  - 设置页「关于」显示 `v1.2.1 · 2026-12-19`，`#set-cefr-seed` 显示 `A1–C2` 参考词量区间；校准为 `B2 (65)` 后看板显示「估算词汇等级 · B2 中高级 · 动态练习分 65/100」；
+  - 载入 6 个示例词（5 个 `B1` + 1 个 `A2`）完成 `复习` 闪卡全对结算：显示 `估算等级 B2 · 总作答 6 次（动态练习分，非真实词汇量测评）`、`结算词数 6`、`首次正确率 100%`、`词汇分变化 +0.5`（看板更新为 `65.5/100`，未跳升 `C1`）；
+  - 手机端 `390×844` 在结算页、看板与设置页均 `overflowCount: 0`（无横向溢出）。
+
 
 

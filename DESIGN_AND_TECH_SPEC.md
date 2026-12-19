@@ -1,6 +1,6 @@
 # WordNote · 设计方案与技术规范（Single Source of Truth）
 
-> **规范版本**：`v1.2.0`（对应 `schemaVersion: 1`，含统一闪卡学习/复习重构）  
+> **规范版本**：`v1.2.1`（对应 `schemaVersion: 1`，已实现并验收防虚高自适应评分规则）  
 > **生效日期**：2026-12-19  
 > **配套文件**：[AGENTS.md](./AGENTS.md)（常驻规则与双窗口协作规范） · [HANDOFF.md](./HANDOFF.md)（阶段状态、基线与交接尾注） · [CHANGELOG.md](./CHANGELOG.md)（版本更新记录）
 
@@ -234,7 +234,47 @@ d:\App\english study\
 | **`EL.App`** | `navigate(view)` · `updateChrome()` · `toast(message, type)` · `openModal(html)` · `closeModal()` |
 
 **CEFR 分段映射契约 (`EL.Adaptive.scoreToCEFR`)**：
-`0–18: A1` · `19–36: A2` · `37–55: B1` · `56–74: B2` · `75–90: C1` · `91–100: C2`。
+`0–18: A1` · `19–36: A2` · `37–55: B1` · `56–74: B2` · `75–90: C1` · `91–100: C2`（小数分按连续半开区间 `[min, nextBand.min)` 归档）。
+*(注：该分数为动态练习估算等级，**非**绝对词汇量测试；设置页手动校准可参考估算认知词量：`A1 ~500–1k`、`A2 ~1.5k–2k`、`B1 ~3k–4k`、`B2 ~5k–6.5k`、`C1 ~8k–10k+`、`C2 ~15k+`。)*
+
+**防虚高词汇评分规则（`v1.2.1` · 零 Schema 变更 · 已实现并验收）**：
+- **问题背景**：`v1.2.0` 实测中，在 `B2` 段仅作答 9 次复习即因连对 `+2.5/词` 且无词级难度加权与段位阻尼，直接跳升至 `C1`，导致传给 LLM 的画像失真。
+- **签名兼容性**：`EL.Adaptive.recordVocabResult(wordKey, outcome, opts)` 公开签名不变，新增可选字段 `opts.isFreePractice`（boolean，自由复习标志）；不新增任何 `Schema v1` 存储字段。
+- **1. 基础分值（收敛连对暴涨，保留 SM-2 逻辑不变）**：
+  - `easy`: `+0.7` · `good`: `+0.5` · `hard`: `+0.1` · `again`: `-0.8`（连续答错 `vocabWrongStreak >= 3` 时 `-1.1`）
+  - 温和连对激励：仅当 `outcome === "easy" || outcome === "good"` 且 `vocabStreak >= 5` 时基础分额外 `+0.1`（彻底移除旧版 `vocabStreak >= 3` 直接 `+2.5`）。
+- **2. 词级难度权重 `diffMult`**（`CEFR_RANK = { A1:0, A2:1, B1:2, B2:3, C1:4, C2:5 }`）：
+  - 答对/模糊（`outcome !== "again"`）：
+    - `wordRank <= userRank - 2`：`0.1`（低两档简单词几乎不涨分）
+    - `wordRank === userRank - 1`：`0.35`
+    - `wordRank === userRank`：`0.7`
+    - `wordRank === userRank + 1`：`1.0`（`i+1` 目标词）
+    - `wordRank >= userRank + 2`：`1.2`
+    - `word.cefr` 缺失或非法：`0.5`（中性保守系数，**严禁**伪装高难词）
+  - 答错（`outcome === "again"`）：
+    - `wordRank <= userRank - 1`：`1.2`（简单词答错扣分略重）
+    - `wordRank === userRank`：`1.0`
+    - `wordRank >= userRank + 1`：`0.5`（超纲难词答错轻扣）
+    - `word.cefr` 缺失或非法：`1.0`
+- **3. 高段位阻尼 `bandDamp`**（仅作用于正向加分，高分段越难虚高）：
+  - `A1`: `1.0` · `A2`: `0.85` · `B1`: `0.65` · `B2`: `0.45` · `C1`: `0.3` · `C2`: `0.2`
+- **4. 自由复习与已掌握词降权**（仅作用于正向加分）：
+  - 若 `opts.isFreePractice === true`，正向加分再 `× 0.25`；
+  - 若结算前该词 `word.status === "mastered"`，正向加分再 `× 0.2`（两者可叠乘）。
+- **5. 单词结算与舍入**：
+  - 正向：`delta = round1(baseDelta * diffMult * bandDamp * practiceMult * masteredMult)`；
+  - 负向：`delta = round1(baseDelta * diffMult)`；
+  - `profile.vocabScore = round1(clamp(oldScore + delta, 0, 100))`（允许低档简单词 `delta === 0.0`，不强制保底 `+0.1`）。
+  - *(注：`recordSentenceResult()` 中的 `outputScore` 公式 `clamp((score - 65) * 0.08, -3, 3)` 与达标用词 `+0.5` 本轮保持不变。)*
+- **6. 单轮会话净变化封顶**（在 `js/modules/vocab.js` 的 `settleSession()` 中执行）：
+  - 传入 `{ isFreePractice: Boolean(session.isFreePractice) }`；
+  - 结算循环结束后，以 `beforeScore` 为基准对本轮 `vocabScore` 总变化 `afterScore - beforeScore` 做区间夹紧：
+    - 「学新词」或「到期复习」：单轮净变化范围 **`[-3.0, +2.5]`**；
+    - 「自由复习」（`session.isFreePractice === true`）：单轮净变化范围 **`[-3.0, +0.5]`**；
+  - 若发生夹紧，回写 `profile.vocabScore = round1(clamp(beforeScore + clampedDelta, 0, 100))`、`profile.scoresUpdatedAt = Date.now()` 并 `await EL.Store.save()`。
+- **7. 界面口径对齐（不改动 DOM ID）**：
+  - 看板/结算页/设置页说明该等级为「估算等级 / 动态练习分」（非真实词汇量测评）；
+  - 设置页手动校准下拉框（`#set-cefr-seed`）选项补充参考认知词量区间，方便用户 Day 1 自行校准起点。
 
 ### 4.4 LLM 返回 JSON Schema 与错误契约
 
@@ -327,3 +367,4 @@ d:\App\english study\
 | `v1.0.0` | 2026-12-18 | 初始设计与开发模型 | 确立 Phase 1 MVP 架构、Schema v1 与全部冻结契约 | 全仓库（基线建立） | 已验收基线 |
 | `v1.1.0` | 2026-12-19 | Gemini 4 Helium | 新增坚果云 WebDAV + Cloudflare Worker 代理全量同步方案（含 `apiKey` 上云、成绩与设置时间戳 LWW、`tombstones` 30 天软删除、统一 `mergeStates` 修复手动 JSON 导入漏同步成绩与设置） | `DESIGN_AND_TECH_SPEC.md`、`js/store.js`、`js/adaptive.js`、`js/app.js`、`sync-worker/worker.js`、`sync-worker/DEPLOY.md`、`CHANGELOG.md`、`HANDOFF.md` | 已实现并验收（`ff00e42`） |
 | `v1.2.0` | 2026-12-19 | Gemini 4 Helium | 统一闪卡式「学新词」与「复习」重设计（移除主题选择、单按钮一键开始、默认 30 词分批流水线生成、错词回炉答对 1 次出池、支持提前结算与结束后统一结算成绩画像；`dailyNewGoal` 范围 `[5,60]`、`generateWords` 支持 `extraExcludeWords`、新增本机恢复键 `wordnote_active_session_v1`） | `DESIGN_AND_TECH_SPEC.md`、`js/store.js`、`js/llm.js`、`js/modules/vocab.js`、`css/style.css`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md` | 已实现并验收 |
+| `v1.2.1` | 2026-12-19 | Gemini 4 Helium | 防虚高词汇评分规则落地：修复 `v1.2.0` 实测 9 次作答即从 `B2` 跳升 `C1` 的问题。引入收敛基础分、词级难度权重 `diffMult`、高段阻尼 `bandDamp`、自由复习/已掌握词降权及 `settleSession()` 单轮净变化封顶，并明确估算等级与真实词汇量的口径及校准参考；零 `Schema v1` 与公开导出签名变更 | `js/adaptive.js`、`js/modules/vocab.js`、`js/app.js`、`DESIGN_AND_TECH_SPEC.md`、`CHANGELOG.md`、`HANDOFF.md` | 已实现并验收（`cd86ad3`） |
