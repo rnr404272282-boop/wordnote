@@ -7,16 +7,16 @@
 
 ## 一、当前总览
 
-- **当前所处阶段**：`v1.3.1 AI 语义自动分篇与精简短文规则完成` — **已通过 8 套自动化测试与双视口浏览器验收（待监督/审计窗口复审 / 真机视觉模型联调）**
+- **当前所处阶段**：`v1.3.2 短文默认不保存 + 显式收藏管理完成` — **已通过 8 套自动化测试与双视口浏览器验收（待监督/审计窗口复审）**
 - **下一阶段目标**：`v1.4.0 / Phase 2` — 从生成的短文抽取实用语法（`EL.Grammar`、强校验引用文章原句、`article.grammarPoints` 缓存、底栏扩展为 5 项、目标词+语法双目标造句）
 - **版本与回滚基线**：
-  - 分支 `main`，最新提交包含 `c669779`（`v1.3.1` AI 自动分篇与精简短文）及本交接文档对齐提交。
-  - 最新可回滚基线标签：`v1.3.1`（历史里程碑：`baseline-phase1-audit-fix1`、`baseline-phase1-polish`、`baseline-phase1-copy`、`v1.0.3`、`v1.1.0`、`v1.2.0`、`v1.2.1`、`v1.3.0`）。
+  - 分支 `main`，最新提交包含 `c961865`（`v1.3.2` 短文收藏制）及本交接文档对齐提交。
+  - 最新可回滚基线标签：`v1.3.2`（历史里程碑：`baseline-phase1-audit-fix1`、`baseline-phase1-polish`、`baseline-phase1-copy`、`v1.0.3`、`v1.1.0`、`v1.2.0`、`v1.2.1`、`v1.3.0`、`v1.3.1`）。
   - 随时可执行以下命令回滚或比对差异：
     ```powershell
-    git log --oneline -n 16
-    git diff v1.3.0..v1.3.1 --stat
-    git checkout v1.3.1
+    git log --oneline -n 18
+    git diff v1.3.1..v1.3.2 --stat
+    git checkout v1.3.2
     ```
 
 ---
@@ -505,6 +505,40 @@
   - 全程 **0 console error / 0 page error**；
   - 设置页「关于」显示 `v1.3.1 · 2026-12-22`；确认页 10 词显示 `确认并由 AI 分篇成文`（无硬编码 `拆 2 篇`）；无 Key 点击后诚实展示 `AI 分篇失败：尚未配置 API Key...` 与 **`重试 AI 分篇`** / **`改按词数均分`**；
   - 手机端 `390×844` 下 `overflowCount: 0`（`0 / 104` 可见元素溢出）。
+
+---
+
+## 十五、阶段交接记录：v1.3.2 短文默认不保存与收藏管理（2026-12-22 · 模型：Gemini 4 Helium）
+
+### [规则 3 · 范围锁定]
+- **本次允许修改的文件白名单**：
+  - `DESIGN_AND_TECH_SPEC.md`、`index.html`、`js/modules/vocab.js`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md`
+- **实际修改文件（均在白名单内）**：
+  - 实现提交 `c961865`：`index.html`、`js/modules/vocab.js`、`js/app.js`
+  - 留档提交：`DESIGN_AND_TECH_SPEC.md`、`CHANGELOG.md`、`HANDOFF.md`
+- **未触碰文件**：`AGENTS.md`、`manifest.json`、`css/style.css`、`js/store.js`、`js/adaptive.js`、`js/speech.js`、`js/llm.js`、`js/modules/sentence.js`、`sync-worker/*`；`EL.*` 全部导出名与 `Schema v1` 零变更。
+
+### [规则 5 · 交接状态与基线]
+- **可回滚基线**：分支 `main`，标签 `v1.3.2`（实现提交 `c961865`）。
+- **已完成项**：
+  1. 先更新 `DESIGN_AND_TECH_SPEC.md` 至 `v1.3.2`（保留 `v1.3.0` 说明，新增 `v1.3.2` 短文收藏说明）；
+  2. 在 `js/modules/vocab.js` 将新生成短文（分批与单篇）改为仅存入内存 `tempArticles`，不自动调用 `EL.Store.addArticle()`；
+  3. 短文卡片操作区新增 **`收藏 / 已收藏`** 切换钮，朗读与造句均兼容未收藏内存短文；取消收藏保留当前视图防误触丢失；
+  4. 历史列表更名为 **`已收藏短文（N）`** 并新增 **`清空全部`**（逐篇 `deleteArticle` 记录 `tombstones` 防云端复活）；
+  5. `js/app.js` 升级 `APP_VERSION = "v1.3.2"`，`index.html` 资源参数升至 `?v=1.3.2`。
+- **未完成项 / 下阶段**：`v1.4.0 / Phase 2`（从短文抽取语法）。
+- **已知风险**：无（存量已保存文章保留在「已收藏短文」中，用户可一键清空）。
+
+### [规则 7 · 验收留证]
+- **静态语法与表情扫描**：`node --check` 全部 7 个 JS 文件 → `NODE_CHECK_ALL_7_PASSED`；`js/modules/vocab.js`、`js/app.js` → `NO_EMOJI`。
+- **自动化测试（8 套全通过，退出码 `0`）**：
+  - `verify_photo_vocab.js` → `ALL_PHOTO_VOCAB_ASSERTIONS_PASSED`（含生成 3 篇后 `articles.length === 0`、点击收藏仅持久化该篇、切至第 2 篇不自动保存、清空全部写 `tombstones`、取消收藏后内存仍可读）；
+  - `verify_flashcard.js`、`verify_anti_inflation.js`、`verify_sync.js`、`verify_worker.mjs`、`verify_blockers.js`、`verify_unit.js`、`verify_contracts.js` 全部通过。
+- **双视口浏览器实测（`1280×800` + `390×844`，`http://127.0.0.1:8765/index.html`）**：
+  - 全程 **0 console error / 0 page error**；
+  - 设置页「关于」显示 `v1.3.2 · 2026-12-22`；验证 `已收藏 → 收藏 → 已收藏 → 清空全部` 全流程及底部提示准确切换；
+  - 手机端 `390×844` 下 `overflowCount: 0`（`0 / 106` 可见元素溢出）。
+
 
 
 
