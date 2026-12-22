@@ -7,16 +7,16 @@
 
 ## 一、当前总览
 
-- **当前所处阶段**：`v1.3.0 拍照识词、自动拆 1–3 篇全覆盖短文与本批闪卡完成` — **已通过 8 套自动化测试与双视口浏览器验收（待监督/审计窗口复审 / 用户填入免费视觉模型实拍联调）**
+- **当前所处阶段**：`v1.3.1 AI 语义自动分篇与精简短文规则完成` — **已通过 8 套自动化测试与双视口浏览器验收（待监督/审计窗口复审 / 真机视觉模型联调）**
 - **下一阶段目标**：`v1.4.0 / Phase 2` — 从生成的短文抽取实用语法（`EL.Grammar`、强校验引用文章原句、`article.grammarPoints` 缓存、底栏扩展为 5 项、目标词+语法双目标造句）
 - **版本与回滚基线**：
-  - 分支 `main`，最新提交包含 `2203277`（`v1.3.0` 功能实现与 `?v=1.3.0` 缓存破除）及本交接文档对齐提交。
-  - 最新可回滚基线标签：`v1.3.0`（历史里程碑：`baseline-phase1-audit-fix1`、`baseline-phase1-polish`、`baseline-phase1-copy`、`v1.0.3`、`v1.1.0`、`v1.2.0`、`v1.2.1`）。
+  - 分支 `main`，最新提交包含 `c669779`（`v1.3.1` AI 自动分篇与精简短文）及本交接文档对齐提交。
+  - 最新可回滚基线标签：`v1.3.1`（历史里程碑：`baseline-phase1-audit-fix1`、`baseline-phase1-polish`、`baseline-phase1-copy`、`v1.0.3`、`v1.1.0`、`v1.2.0`、`v1.2.1`、`v1.3.0`）。
   - 随时可执行以下命令回滚或比对差异：
     ```powershell
-    git log --oneline -n 14
-    git diff v1.2.1..v1.3.0 --stat
-    git checkout v1.3.0
+    git log --oneline -n 16
+    git diff v1.3.0..v1.3.1 --stat
+    git checkout v1.3.1
     ```
 
 ---
@@ -473,6 +473,39 @@
   - 看板 Step 1 显示 `拍照识词，拆篇读短文再闪卡`；设置页「关于」显示 `v1.3.0 · 2026-12-22`，4 个识图预设、显隐保留未保存值及「清空并复用主接口」全部正常；
   - `学新词` 确认旧 AI 出词入口已彻底移除，新入口按钮齐备；贴入 14 词解析后显示 `14 / 14 · 拆成 3 篇` → 取消 2 项变 `12 / 14 · 拆成 2 篇` → 手动补 1 词变 `13 / 15 · 拆成 3 篇`；
   - 手机端 `390×844` 在确认清单、`学新词` 入口与设置页均 `0` 溢出。
+
+---
+
+## 十四、阶段交接记录：v1.3.1 AI 语义自动分篇与精简短文长度（2026-12-22 · 模型：Gemini 4 Helium）
+
+### [规则 3 · 范围锁定]
+- **本次允许修改的文件白名单**：
+  - `DESIGN_AND_TECH_SPEC.md`、`index.html`、`js/llm.js`、`js/modules/vocab.js`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md`
+- **实际修改文件（均在白名单内）**：
+  - 实现提交 `c669779`：`index.html`、`js/llm.js`、`js/modules/vocab.js`、`js/app.js`
+  - 留档提交：`DESIGN_AND_TECH_SPEC.md`、`CHANGELOG.md`、`HANDOFF.md`
+- **未触碰文件**：`AGENTS.md`、`manifest.json`、`css/style.css`、`js/store.js`、`js/adaptive.js`、`js/speech.js`、`js/modules/sentence.js`、`sync-worker/*`；仅按规则 2 在 `EL.LLM` 登记新增 `planArticleGroups`。
+
+### [规则 5 · 交接状态与基线]
+- **可回滚基线**：分支 `main`，标签 `v1.3.1`（实现提交 `c669779`）。
+- **已完成项**：
+  1. 先按规则 2 更新 `DESIGN_AND_TECH_SPEC.md` 至 `v1.3.1`；
+  2. 在 `js/llm.js` 新增 `EL.LLM.planArticleGroups({ words })`（支持 1–3 组语义聚类，过滤幻觉词、超 3 组收口、漏归词补入最少组并返回 `uncoveredAttached`，空/失败显式抛错），并移除 `generateArticle()` 的 `130–220` 词硬下限（改为无下限越短越自然，透传 `themeZh`）；
+  3. 在 `js/modules/vocab.js` 将确认按钮改为「确认并由 AI 分篇成文」，先调用 `planArticleGroups` 再按主题并发启动分篇短文与后台 `enrichWords`；分篇失败时显式展示错误并提供 **`重试 AI 分篇`** 与 **`改按词数均分`** 手动按钮（零静默降级）；
+  4. `js/app.js` 升级 `APP_VERSION = "v1.3.1"`，`index.html` 资源参数升至 `?v=1.3.1`。
+- **未完成项 / 下阶段**：`v1.4.0 / Phase 2`（从短文抽取语法）。
+- **已知风险**：真实线上模型对「20 词合 1 篇」的语义判断质量与简洁度待用户配置 API Key 后实测微调 Prompt。
+
+### [规则 7 · 验收留证]
+- **静态语法与表情扫描**：`node --check` 全部 7 个 JS 文件 → `NODE_CHECK_ALL_7_PASSED`；`js/llm.js`、`js/modules/vocab.js`、`js/app.js` → 全部 `NO_EMOJI`。
+- **自动化测试（8 套全通过，退出码 `0`）**：
+  - `verify_photo_vocab.js` → `ALL_PHOTO_VOCAB_ASSERTIONS_PASSED`（含 20 词可合 1 篇、幻觉词过滤、漏归词补齐、超 3 组收口、空分组抛错、14 词按 `6+5+3` 变长分篇且透传 `themeZh`、Prompt 无 `130-220` 硬下限、分篇 `500` 失败不静默降级且手动点均分按钮成功拆 2 篇）；
+  - `verify_flashcard.js`、`verify_anti_inflation.js`、`verify_sync.js`、`verify_worker.mjs`、`verify_blockers.js`、`verify_unit.js`、`verify_contracts.js` 全部通过。
+- **双视口浏览器实测（`1280×800` + `390×844`，`http://127.0.0.1:8765/index.html`）**：
+  - 全程 **0 console error / 0 page error**；
+  - 设置页「关于」显示 `v1.3.1 · 2026-12-22`；确认页 10 词显示 `确认并由 AI 分篇成文`（无硬编码 `拆 2 篇`）；无 Key 点击后诚实展示 `AI 分篇失败：尚未配置 API Key...` 与 **`重试 AI 分篇`** / **`改按词数均分`**；
+  - 手机端 `390×844` 下 `overflowCount: 0`（`0 / 104` 可见元素溢出）。
+
 
 
 

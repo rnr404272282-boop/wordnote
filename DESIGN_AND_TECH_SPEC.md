@@ -1,6 +1,6 @@
 # WordNote · 设计方案与技术规范（Single Source of Truth）
 
-> **规范版本**：`v1.3.0`（对应 `schemaVersion: 1`，新增拍照识词、可选独立识图接口、2–3 篇全覆盖短文与批次闪卡；预留 `v1.4.0` 短文抽语法字段）  
+> **规范版本**：`v1.3.1`（对应 `schemaVersion: 1`，新增 AI 语义自动分篇 `planArticleGroups` 与「越短越好」无下限短文规则）  
 > **生效日期**：2026-12-19  
 > **配套文件**：[AGENTS.md](./AGENTS.md)（常驻规则与双窗口协作规范） · [HANDOFF.md](./HANDOFF.md)（阶段状态、基线与交接尾注） · [CHANGELOG.md](./CHANGELOG.md)（版本更新记录）
 
@@ -239,7 +239,7 @@ d:\App\english study\
 | **`EL.Store`** | `init()` · `getState()` · `save()` · `updateSettings(partial)` · `upsertWord(wordObj, opts)` · `getWord(key)` · `deleteWord(key)` · `getAllWords()` · `getTodayWords()` · `getDueWords()` · `getWeakWords(limit)` · `addArticle(article)` · `deleteArticle(id)` · `addSentenceLog(log)` · `recordStudyActivity(shouldSave)` · `exportJSON(includeApiKey)` · `importJSON(rawStr, mode)` · `clearAll()` · `loadSampleData()` · `SyncAdapter: { provider, isConfigured(), push(payload), pull(), syncNow(opts), schedulePush(), testConnection(overrideSync), getStatus() }` *(v1.1.0 提案扩展 `SyncAdapter` 内部方法，`EL.Store` 顶层方法名零变更)* |
 | **`EL.Adaptive`** | `scoreToCEFR(score)` · `cefrToSeedScore(level)` · `recordVocabResult(wordKey, outcome, opts)` · `recordSentenceResult(feedback, targetWords)` · `addWeakTag(key, label, example, skipSave)` · `removeWeakTag(key)` · `addMemoryNote(note, skipSave)` · `removeMemoryNote(index)` · `getTopWeakTags(limit)` · `computeSpellingDiff(typed, expected)` · `buildLearnerContext(opts)` |
 | **`EL.Speech`** | `stop()` · `isSpeaking()` · `speakWord(word, accentOverride, onEnd)` · `speakText(text, accentOverride, onEnd)` · `getVoiceDiagnostics()` |
-| **`EL.LLM`** | `API_PRESETS` · `VISION_PRESETS` · `resolveEndpoint(baseUrl)` · `extractJSON(rawText)` · `chatJSON({ systemPrompt, userPrompt, temperature, maxTokens, overrideConfig })` · `testConnection(overrideConfig)` · `generateWords({ topic, count, extraExcludeWords })` · `extractWordsFromImage({ imageDataUrl, scanMode, existingWords })` · `enrichWords({ words })` · `generateContextQuiz({ wordObj })` · `generateArticle({ targetWords, style, partIndex, partTotal, avoidTopicHint })` · `generateScenario({ targetWords, mode })` · `evaluateSentence({ userInput, targetWords, scenario, mode })` |
+| **`EL.LLM`** | `API_PRESETS` · `VISION_PRESETS` · `resolveEndpoint(baseUrl)` · `extractJSON(rawText)` · `chatJSON({ systemPrompt, userPrompt, temperature, maxTokens, overrideConfig })` · `testConnection(overrideConfig)` · `generateWords({ topic, count, extraExcludeWords })` · `extractWordsFromImage({ imageDataUrl, scanMode, existingWords })` · `enrichWords({ words })` · `planArticleGroups({ words })` · `generateContextQuiz({ wordObj })` · `generateArticle({ targetWords, style, partIndex, partTotal, avoidTopicHint, themeZh })` · `generateScenario({ targetWords, mode })` · `evaluateSentence({ userInput, targetWords, scenario, mode })` |
 | **`EL.Vocab`** | `render(container, initialSubTab)` · `openSubTab(tab)` · `onLeave()` |
 | **`EL.Sentence`** | `render(container)` · `launchWithWords(wordKeys)` |
 | **`EL.App`** | `navigate(view)` · `updateChrome()` · `toast(message, type)` · `openModal(html)` · `closeModal()` |
@@ -297,6 +297,7 @@ d:\App\english study\
 
 6. `extractWordsFromImage` -> `{ words: [{ word, pos, meaning }], truncated }`
 7. `enrichWords` -> `{ words: [{ word, ukIpa, usIpa, pos, meaning, collocations, example, exampleZh, tip, cefr }] }`
+8. `planArticleGroups` -> `{ groups: [{ themeZh, words }], uncoveredAttached }` *(v1.3.1: 1–3 组，所有返回词须映射回输入集合；接口失败显式报错，严禁静默降级)*
 
 **错误分类契约**：
 - 缺非本地 API Key 抛出带 `err.code = "CONFIG_MISSING"` 的错误；
@@ -384,3 +385,4 @@ d:\App\english study\
 | `v1.2.0` | 2026-12-19 | Gemini 4 Helium | 统一闪卡式「学新词」与「复习」重设计（移除主题选择、单按钮一键开始、默认 30 词分批流水线生成、错词回炉答对 1 次出池、支持提前结算与结束后统一结算成绩画像；`dailyNewGoal` 范围 `[5,60]`、`generateWords` 支持 `extraExcludeWords`、新增本机恢复键 `wordnote_active_session_v1`） | `DESIGN_AND_TECH_SPEC.md`、`js/store.js`、`js/llm.js`、`js/modules/vocab.js`、`css/style.css`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md` | 已实现并验收 |
 | `v1.2.1` | 2026-12-19 | Gemini 4 Helium | 防虚高词汇评分规则落地：修复 `v1.2.0` 实测 9 次作答即从 `B2` 跳升 `C1` 的问题。引入收敛基础分、词级难度权重 `diffMult`、高段阻尼 `bandDamp`、自由复习/已掌握词降权及 `settleSession()` 单轮净变化封顶，并明确估算等级与真实词汇量的口径及校准参考；零 `Schema v1` 与公开导出签名变更 | `js/adaptive.js`、`js/modules/vocab.js`、`js/app.js`、`DESIGN_AND_TECH_SPEC.md`、`CHANGELOG.md`、`HANDOFF.md` | 已实现并验收（`cd86ad3`） |
 | `v1.3.0` | 2026-12-22 | Gemini 4 Helium | 拍照识词与拍词成文重构：移除旧 AI 自由出词主入口，新增拍照/选图/粘贴截图/贴词录入、前端 Canvas 压缩（不存原图）、识别确认清单、按词量自动拆 1–3 篇全覆盖短文（含词形覆盖校验与后台 `enrichWords` 补全）及本批闪卡流；新增可选独立识图配置与 4 个免费/现成预设、`index.html` 加 `?v=1.3.0` 破缓存，预留 `articles[].grammarPoints` 供 `v1.4.0` 抽取语法 | `DESIGN_AND_TECH_SPEC.md`、`index.html`、`css/style.css`、`js/store.js`、`js/llm.js`、`js/modules/vocab.js`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md` | 已实现并验收（`2203277`） |
+| `v1.3.1` | 2026-12-22 | Gemini 4 Helium | AI 语义自动分篇与精简短文长度：新增 `EL.LLM.planArticleGroups({ words })` 由 AI 按词义决定写 1 篇或拆 2–3 篇（失败显式报错并提供「重试 / 改按词数均分」手动按钮，严禁静默降级）；移除 `generateArticle` 原 `130-220` 词硬下限，改为尽量简短自然且覆盖全部目标词；`index.html` 升至 `?v=1.3.1` | `DESIGN_AND_TECH_SPEC.md`、`index.html`、`js/llm.js`、`js/modules/vocab.js`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md` | 已实现并验收（`c669779`） |
