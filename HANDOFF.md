@@ -10,7 +10,8 @@
 - **当前所处阶段**：`v1.3.3 词库紧凑列表与分页优化完成` — **已通过 8 套自动化测试与双视口浏览器验收（待监督/审计窗口复审）**
 - **下一阶段目标**：`v1.4.0 / Phase 2` — 从生成的短文抽取实用语法（`EL.Grammar`、强校验引用文章原句、`article.grammarPoints` 缓存、底栏扩展为 5 项、目标词+语法双目标造句）
 - **版本与回滚基线**：
-  - 分支 `main`，最新提交包含 `81d7a39`（`v1.3.3` 词库紧凑行与分页）及本交接文档对齐提交。
+  - 远端仓库：`https://github.com/rnr404272282-boop/wordnote.git` · 外网 Pages：`https://rnr404272282-boop.github.io/wordnote/`（每次更新提交打标后须执行 `git push origin main --tags`，见 `AGENTS.md` 规则 8）。
+  - 分支 `main`，最新提交包含 `81d7a39`（`v1.3.3` 词库紧凑行与分页）及交接留档提交。
   - 最新可回滚基线标签：`v1.3.3`（历史里程碑：`baseline-phase1-audit-fix1`、`baseline-phase1-polish`、`baseline-phase1-copy`、`v1.0.3`、`v1.1.0`、`v1.2.0`、`v1.2.1`、`v1.3.0`、`v1.3.1`、`v1.3.2`）。
   - 随时可执行以下命令回滚或比对差异：
     ```powershell
@@ -562,6 +563,15 @@
   - 全程 **0 console error / 0 page error**；
   - 桌面端单卡 `30` 行 `.wb-row`（行高 **`48.8px`**），翻页 `1–30 → 31–60`、`#wb-search` 实时输入 `w6` 保焦筛选出 `11` 词并隐藏分页、清空恢复完整分页均通过；
   - 手机端 `390×844` 下 `0 / 513` 可见元素溢出。
+
+---
+
+## 十七、GitHub 远端托管与自动同步规则登记（2026-12-22 · 模型：Gemini 4 Helium）
+
+- **远端仓库**：`https://github.com/rnr404272282-boop/wordnote`（`public`，无任何真实密钥）
+- **GitHub Pages**：`https://rnr404272282-boop.github.io/wordnote/`（`main` 分支根目录 `/`）
+- **新增规范**：`AGENTS.md` 新增**规则 8 · 发布同步推送（GitHub）**，以后每次完成版本提交与 Git Tag 后同步执行 `git push origin main --tags`；新增 `.gitignore` 防止误提交临时文件与本地密钥。
+
 
 
 

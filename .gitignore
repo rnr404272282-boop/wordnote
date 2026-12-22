@@ -1,0 +1,16 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.tmp
+
+# Local logs & secrets
+*.log
+.env
+.env.*
+*.local.json
+
+# Optional tooling
+node_modules/
+.wrangler/
