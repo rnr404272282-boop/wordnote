@@ -7,16 +7,16 @@
 
 ## 一、当前总览
 
-- **当前所处阶段**：`v1.3.2 短文默认不保存 + 显式收藏管理完成` — **已通过 8 套自动化测试与双视口浏览器验收（待监督/审计窗口复审）**
+- **当前所处阶段**：`v1.3.3 词库紧凑列表与分页优化完成` — **已通过 8 套自动化测试与双视口浏览器验收（待监督/审计窗口复审）**
 - **下一阶段目标**：`v1.4.0 / Phase 2` — 从生成的短文抽取实用语法（`EL.Grammar`、强校验引用文章原句、`article.grammarPoints` 缓存、底栏扩展为 5 项、目标词+语法双目标造句）
 - **版本与回滚基线**：
-  - 分支 `main`，最新提交包含 `c961865`（`v1.3.2` 短文收藏制）及本交接文档对齐提交。
-  - 最新可回滚基线标签：`v1.3.2`（历史里程碑：`baseline-phase1-audit-fix1`、`baseline-phase1-polish`、`baseline-phase1-copy`、`v1.0.3`、`v1.1.0`、`v1.2.0`、`v1.2.1`、`v1.3.0`、`v1.3.1`）。
+  - 分支 `main`，最新提交包含 `81d7a39`（`v1.3.3` 词库紧凑行与分页）及本交接文档对齐提交。
+  - 最新可回滚基线标签：`v1.3.3`（历史里程碑：`baseline-phase1-audit-fix1`、`baseline-phase1-polish`、`baseline-phase1-copy`、`v1.0.3`、`v1.1.0`、`v1.2.0`、`v1.2.1`、`v1.3.0`、`v1.3.1`、`v1.3.2`）。
   - 随时可执行以下命令回滚或比对差异：
     ```powershell
-    git log --oneline -n 18
-    git diff v1.3.1..v1.3.2 --stat
-    git checkout v1.3.2
+    git log --oneline -n 20
+    git diff v1.3.2..v1.3.3 --stat
+    git checkout v1.3.3
     ```
 
 ---
@@ -538,6 +538,31 @@
   - 全程 **0 console error / 0 page error**；
   - 设置页「关于」显示 `v1.3.2 · 2026-12-22`；验证 `已收藏 → 收藏 → 已收藏 → 清空全部` 全流程及底部提示准确切换；
   - 手机端 `390×844` 下 `overflowCount: 0`（`0 / 106` 可见元素溢出）。
+
+---
+
+## 十六、阶段交接记录：v1.3.3 词库紧凑列表与分页优化（2026-12-22 · 模型：Gemini 4 Helium）
+
+### [规则 3 · 范围锁定]
+- **本次修改文件清单（白名单内）**：
+  - 实现提交 `81d7a39`：`index.html`、`css/style.css`、`js/modules/vocab.js`、`js/app.js`
+  - 留档提交：`CHANGELOG.md`、`HANDOFF.md`
+- **未触碰文件**：`DESIGN_AND_TECH_SPEC.md`（纯展示与分页修复，零契约/Schema 变更）、`AGENTS.md`、`manifest.json`、`js/store.js`、`js/adaptive.js`、`js/speech.js`、`js/llm.js`、`js/modules/sentence.js`、`sync-worker/*`。
+
+### [规则 5 · 交接状态与基线]
+- **可回滚基线**：分支 `main`，标签 `v1.3.3`（实现提交 `81d7a39`）。
+- **已完成项**：词库改为单卡紧凑分隔行（桌面单行 `48.8px`、缺省 `cefr` 不再误显 `B1`）+ 每页 30 词分页（`#wb-pager`、搜索/筛选回第 1 页且保焦）；`APP_VERSION = "v1.3.3"`，`index.html` 升至 `?v=1.3.3`。
+- **未完成项 / 下阶段**：`v1.4.0 / Phase 2`（从短文抽取语法）。
+- **已知风险**：无。
+
+### [规则 7 · 验收留证]
+- **静态语法与表情扫描**：`node --check` 全部 7 个 JS 文件 → `NODE_CHECK_ALL_7_PASSED`；`vocab.js`、`app.js` → `NO_EMOJI`。
+- **自动化测试（8 套全通过，退出码 `0`）**：`verify_photo_vocab.js`（新增 30 词首屏切片与 `getWordbookPageSlice` 分页边界断言）、`verify_flashcard.js`、`verify_anti_inflation.js`、`verify_sync.js`、`verify_worker.mjs`、`verify_blockers.js`、`verify_unit.js`、`verify_contracts.js`。
+- **双视口浏览器实测（`1280×800` + `390×844`，`86` 词）**：
+  - 全程 **0 console error / 0 page error**；
+  - 桌面端单卡 `30` 行 `.wb-row`（行高 **`48.8px`**），翻页 `1–30 → 31–60`、`#wb-search` 实时输入 `w6` 保焦筛选出 `11` 词并隐藏分页、清空恢复完整分页均通过；
+  - 手机端 `390×844` 下 `0 / 513` 可见元素溢出。
+
 
 
 
