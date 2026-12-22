@@ -1613,3 +1613,91 @@ button:focus-visible,
     height: 140px;
   }
 }
+
+/* Compact Wordbook List & Pagination (v1.3.3) */
+.wb-list-card {
+  padding: 2px 14px;
+  margin-top: 12px;
+}
+
+.wb-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.wb-row:last-child {
+  border-bottom: 0;
+}
+
+.wb-row-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+
+.wb-term {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.wb-meaning {
+  font-size: 13px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.wb-row-side {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.wb-row-side .audio-btn {
+  min-height: 30px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+.wb-row-side .btn-sm {
+  min-height: 30px;
+  padding: 0 9px;
+  font-size: 12px;
+}
+
+.wb-status-tag {
+  font-size: 11px;
+  padding: 2px 7px;
+}
+
+.wb-pager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 4px 2px;
+}
+
+@media (max-width: 640px) {
+  .wb-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    padding: 10px 0;
+  }
+  .wb-row-side {
+    justify-content: space-between;
+    flex-wrap: wrap;
+  }
+}

@@ -91,8 +91,10 @@
   }
 
   // Wordbook state
+  const WB_PAGE_SIZE = 30;
   let wbSearch = "";
   let wbFilter = "all"; // "all" | "today" | "weak" | "learning" | "mastered"
+  let wbPage = 1;
 
   function isLocalApiUrl(url) {
     return /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(String(url || ""));
@@ -2311,36 +2313,58 @@
     return { filtered, total: all.length };
   }
 
+  function getWordbookPageSlice(filtered) {
+    const totalPages = Math.max(1, Math.ceil(filtered.length / WB_PAGE_SIZE));
+    if (wbPage > totalPages) wbPage = totalPages;
+    if (wbPage < 1) wbPage = 1;
+    const start = (wbPage - 1) * WB_PAGE_SIZE;
+    return {
+      pageItems: filtered.slice(start, start + WB_PAGE_SIZE),
+      totalPages,
+      startIdx: filtered.length ? start + 1 : 0,
+      endIdx: Math.min(filtered.length, start + WB_PAGE_SIZE)
+    };
+  }
+
   function renderWordbookListHtml(filtered) {
-    if (!filtered.length) return `<div class="card empty-state">没有匹配的单词记录。</div>`;
-    return filtered
+    if (!filtered.length) return `<div class="empty-state" style="padding:24px 12px;">没有匹配的单词记录。</div>`;
+    const { pageItems } = getWordbookPageSlice(filtered);
+    return pageItems
       .map((w) => {
         const wrongs = (w.stats && (w.stats.wrong || 0)) || 0;
         const reps = (w.srs && w.srs.reps) || 0;
+        const posText = w.pos ? `${EL.escapeHtml(w.pos)} ` : "";
         return `
-          <div class="card" style="padding:12px 14px;">
-            <div class="row-between">
-              <div>
-                <strong style="font-size:17px;">${EL.escapeHtml(w.word)}</strong>
-                <span class="hint">${EL.escapeHtml(w.pos)} ${EL.escapeHtml(w.meaning)}</span>
-              </div>
-              ${renderAudioButtons(w.word)}
+          <div class="wb-row">
+            <div class="wb-row-main">
+              <strong class="wb-term">${EL.escapeHtml(w.word)}</strong>
+              ${w.cefr ? `<span class="cefr-badge">${EL.escapeHtml(w.cefr)}</span>` : ""}
+              <span class="wb-meaning">${posText}${EL.escapeHtml(w.meaning)}</span>
             </div>
-            <div class="row-between" style="margin-top:8px;">
-              <div class="row">
-                <span class="cefr-badge">${EL.escapeHtml(w.cefr || "B1")}</span>
-                <span class="tag">${w.status === "mastered" ? "已掌握" : `巩固 ${reps} 次`}</span>
-                ${wrongs > 0 ? `<span class="tag tag-danger">错 ${wrongs} 次</span>` : ""}
-              </div>
-              <div class="row">
-                <button type="button" class="btn btn-sm btn-soft" data-send-sentence="${EL.escapeHtml(w.key)}">造句</button>
-                <button type="button" class="btn btn-sm btn-ghost" data-del-word="${EL.escapeHtml(w.key)}">删除</button>
-              </div>
+            <div class="wb-row-side">
+              <span class="tag wb-status-tag">${w.status === "mastered" ? "已掌握" : `巩固 ${reps}`}</span>
+              ${wrongs > 0 ? `<span class="tag tag-danger wb-status-tag">错 ${wrongs}</span>` : ""}
+              ${renderAudioButtons(w.word)}
+              <button type="button" class="btn btn-sm btn-soft" data-send-sentence="${EL.escapeHtml(w.key)}">造句</button>
+              <button type="button" class="btn btn-sm btn-ghost" data-del-word="${EL.escapeHtml(w.key)}">删除</button>
             </div>
           </div>
         `;
       })
       .join("");
+  }
+
+  function renderWordbookPagerHtml(filtered) {
+    const { totalPages, startIdx, endIdx } = getWordbookPageSlice(filtered);
+    if (totalPages <= 1) return "";
+    return `
+      <span class="hint">显示第 ${startIdx}–${endIdx} / ${filtered.length} 词</span>
+      <div class="row">
+        <button type="button" class="btn btn-sm btn-ghost" data-wb-page="${wbPage - 1}" ${wbPage <= 1 ? "disabled" : ""}>上一页</button>
+        <span class="hint">第 ${wbPage} / ${totalPages} 页</span>
+        <button type="button" class="btn btn-sm btn-ghost" data-wb-page="${wbPage + 1}" ${wbPage >= totalPages ? "disabled" : ""}>下一页</button>
+      </div>
+    `;
   }
 
   function renderWordbook() {
@@ -2363,8 +2387,12 @@
         </div>
       </div>
 
-      <div id="wb-list" class="stack" style="margin-top:12px;">
+      <div id="wb-list" class="card wb-list-card">
         ${renderWordbookListHtml(filtered)}
+      </div>
+
+      <div id="wb-pager" class="wb-pager">
+        ${renderWordbookPagerHtml(filtered)}
       </div>
     `;
   }
@@ -3187,17 +3215,46 @@
       });
     };
 
+    const bindWordbookPagerActions = () => {
+      const pagerEl = rootEl.querySelector("#wb-pager");
+      if (!pagerEl) return;
+      pagerEl.querySelectorAll("[data-wb-page]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const next = Number(btn.getAttribute("data-wb-page"));
+          if (!Number.isFinite(next) || next < 1) return;
+          wbPage = next;
+          const { filtered } = getFilteredWordbook();
+          const listEl = rootEl.querySelector("#wb-list");
+          if (listEl) {
+            listEl.innerHTML = renderWordbookListHtml(filtered);
+            bindWordbookListActions(true);
+          }
+          pagerEl.innerHTML = renderWordbookPagerHtml(filtered);
+          bindWordbookPagerActions();
+          if (typeof global.scrollTo === "function") {
+            global.scrollTo({ top: 0, behavior: "smooth" });
+          }
+        });
+      });
+    };
+
     const wbInput = rootEl.querySelector("#wb-search");
     if (wbInput) {
       wbInput.addEventListener("input", (e) => {
         wbSearch = e.target.value;
+        wbPage = 1;
         const { filtered, total } = getFilteredWordbook();
         const countEl = rootEl.querySelector("#wb-count");
         const listEl = rootEl.querySelector("#wb-list");
+        const pagerEl = rootEl.querySelector("#wb-pager");
         if (countEl) countEl.textContent = `共 ${filtered.length} / ${total} 词`;
         if (listEl) {
           listEl.innerHTML = renderWordbookListHtml(filtered);
           bindWordbookListActions(true);
+        }
+        if (pagerEl) {
+          pagerEl.innerHTML = renderWordbookPagerHtml(filtered);
+          bindWordbookPagerActions();
         }
       });
     }
@@ -3205,11 +3262,13 @@
     rootEl.querySelectorAll("[data-wb-filter]").forEach((btn) => {
       btn.addEventListener("click", () => {
         wbFilter = btn.getAttribute("data-wb-filter");
+        wbPage = 1;
         renderCurrent();
       });
     });
 
     bindWordbookListActions(false);
+    bindWordbookPagerActions();
   }
 
   EL.Vocab = {
