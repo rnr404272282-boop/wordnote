@@ -662,6 +662,53 @@
       return valid;
     },
 
+    async lookupTermInContext({ term, contextSentence }) {
+      const cleanTerm = String(term || "").trim().slice(0, 80);
+      if (!cleanTerm || !/[a-zA-Z]/.test(cleanTerm)) {
+        throw new Error("缺少有效的查询单词或短语");
+      }
+      const cleanCtx = String(contextSentence || "").replace(/\s+/g, " ").trim().slice(0, 320);
+      const isPhrase = cleanTerm.includes(" ");
+
+      const systemPrompt = [
+        "You explain an English word or phrase in context for a Chinese learner.",
+        "Return ONLY valid JSON matching this schema:",
+        '{"word":"base/dictionary form (or exact phrase if multi-word)","ukIpa":"/ipa/","usIpa":"/ipa/","pos":"v./n./adj./adv./phrase","meaning":"简洁常用中文释义","contextMeaning":"在当前原句中的准确中文含义","collocations":["常用搭配 1","常用搭配 2"],"example":"Natural everyday English sentence.","exampleZh":"自然中文口语翻译","tip":"直白的用法或记忆提示(中文,<=25字)","cefr":"A1|A2|B1|B2|C1|C2"}',
+        "Rules:",
+        "- Keep explanations concise and practical without textbook fluff.",
+        "- If input is a phrase, explain the meaning of the whole phrase (literal vs idiomatic nuance if relevant) and set `pos` to \"phrase\" or its grammatical role.",
+        "- For `contextMeaning`, give the exact sense used inside the provided sentence (if no sentence is given, repeat the main concise meaning).",
+        "- Assign an honest CEFR level based on real usage frequency."
+      ].join("\n");
+
+      const userPrompt = [
+        `Target ${isPhrase ? "phrase" : "word"}: "${cleanTerm}"`,
+        cleanCtx ? `Context sentence: "${cleanCtx}"` : ""
+      ].filter(Boolean).join("\n");
+
+      const res = await chatJSON({ systemPrompt, userPrompt, temperature: 0.2, maxTokens: 650 });
+      if (!res || typeof res !== "object" || typeof res.meaning !== "string" || !res.meaning.trim()) {
+        throw new Error("查词结果缺少有效的 meaning 字段");
+      }
+      const validCefr = new Set(["A1", "A2", "B1", "B2", "C1", "C2"]);
+      const rawCefr = typeof res.cefr === "string" ? res.cefr.trim().toUpperCase() : "";
+      return {
+        word: typeof res.word === "string" && res.word.trim() ? res.word.trim() : cleanTerm,
+        ukIpa: typeof res.ukIpa === "string" ? res.ukIpa.trim() : "",
+        usIpa: typeof res.usIpa === "string" ? res.usIpa.trim() : "",
+        pos: typeof res.pos === "string" ? res.pos.trim() : (isPhrase ? "phrase" : ""),
+        meaning: res.meaning.trim(),
+        contextMeaning: typeof res.contextMeaning === "string" ? res.contextMeaning.trim() : "",
+        collocations: Array.isArray(res.collocations)
+          ? res.collocations.slice(0, 4).map((c) => String(c || "").trim()).filter(Boolean)
+          : [],
+        example: typeof res.example === "string" ? res.example.trim() : "",
+        exampleZh: typeof res.exampleZh === "string" ? res.exampleZh.trim() : "",
+        tip: typeof res.tip === "string" ? res.tip.trim() : "",
+        cefr: validCefr.has(rawCefr) ? rawCefr : ""
+      };
+    },
+
     async generateContextQuiz({ wordObj }) {
       const learnerCtx = EL.Adaptive.buildLearnerContext();
       const systemPrompt = [

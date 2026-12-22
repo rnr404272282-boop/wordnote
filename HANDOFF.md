@@ -609,6 +609,36 @@
   - 桌面 `scrollWidth: 1265 / innerWidth: 1280`；手机 `390×844` 下 `scrollWidth: 390 / innerWidth: 390`，`offenderCount: 0`。
   - *(注：内置 `webview_browser` 子代理在 `贴词录入` 视图上点击 `#btn-paste-parse`/`#btn-scan-back-entry` 未响应且不支持 `fetch` mock，已改用本机真实 Chrome + CDP 真实鼠标事件完整复核并截图确认无任何前端缺陷。)*
 
+---
+
+## 十九、阶段交接记录：v1.3.5 短文选词修复、全文点词查义与短语双通道查询（2026-12-22 · 模型：Gemini 4 Helium）
+
+### [规则 3 · 范围锁定]
+- **本次允许修改的文件白名单（用户已批准 `article_reader_lookup_plan.md`，按 3 项推荐 A 执行）**：
+  - `DESIGN_AND_TECH_SPEC.md`、`index.html`、`css/style.css`、`js/llm.js`、`js/modules/vocab.js`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md`
+- **未触碰文件**：`AGENTS.md`、`manifest.json`、`js/store.js`、`js/adaptive.js`、`js/speech.js`、`js/modules/sentence.js`、`sync-worker/*`。`Schema v1` 零变更。
+
+### [规则 5 · 交接状态与基线]
+- **可回滚基线**：分支 `main`，标签 `v1.3.5`（上一基线 `v1.3.4` / `cb8112d`）。
+- **已完成项**：
+  1. 先更新 `DESIGN_AND_TECH_SPEC.md`（§3.3.1 改用可选中内联 `<span>`，§4.3/§4.4 登记 `EL.LLM.lookupTermInContext`）；
+  2. `js/llm.js` 新增 `lookupTermInContext({ term, contextSentence })`（严格校验非空 `meaning`、`cefr` 白名单校验、失败抛错）；
+  3. `js/modules/vocab.js` & `css/style.css`：重写 `highlightArticleContent` 为全词可选中 `<span>` + `.art-word-wrap` 词尾标点不换行（含 `."` 组合与多词目标短语 `gold medal` 优先匹配）+ `.article-body` 事件委托；升级 `openArticleWordPopup` 支持词库/变形原形 0ms 秒开、`lookupCache` 内存缓存、语境 `本句中` 释义、失败重试、左右一键扩词与「加入词库 / 去造句」；新增 `selectionchange` 底部 `#article-sel-bar` 及 `onLeave` 清理；
+  4. `js/app.js` 升级 `APP_VERSION = "v1.3.5"`，`index.html` 升至 `?v=1.3.5`。
+- **未完成项 / 下阶段**：
+  - `v1.4.0 / Phase 2`（从短文抽取实用语法、`EL.Grammar`、底栏 5 项、语法联动造句）；
+  - 手机直连 `*.workers.dev` 同步排查（待用户反馈直接访问 `/state` 的结果）。
+- **已知风险 / 待人工确认**：真机 iPhone Safari 长按划词触发 `selectionchange` 时的手感及 `Copy | Search` 菜单间距待用户刷新线上页实测。
+
+### [规则 7 · 验收留证]
+- **静态语法与表情扫描**：`node --check` 全部 7 个 JS 文件通过；`js/llm.js`、`js/modules/vocab.js`、`js/app.js` 均为 `NO_EMOJI`。
+- **自动化测试（10 套全通过，退出码 `0`）**：
+  - 新增 `verify_article_lookup.js` → `ALL_ARTICLE_LOOKUP_ASSERTIONS_PASSED`（零 `<button>`、`gold medal` 多词目标短语整体匹配、普通词与 `Maya's`/`well-known`、`.` 与 `."` 紧贴不换行、XSS 转义、`lookupTermInContext` 校验、词库/变形 0 token 秒开、缓存命中、左右扩词查短语、加入词库、失败重试）；
+  - `verify_word_audit.js`、`verify_photo_vocab.js`、`verify_flashcard.js`、`verify_anti_inflation.js`、`verify_sync.js`、`verify_blockers.js`（已对齐统一 `showModalHtml` 与新 `span` 高亮结构）、`verify_unit.js`、`verify_contracts.js`（已登记 `lookupTermInContext`）、`verify_worker.mjs` 全部通过。
+- **双视口真实 Chrome CDP 验证（`1280×800` + `390×844`）**：
+  - `errorCount: 0`；设置页「关于」显示 `v1.3.5 · 2026-12-22`；`.article-body` 内 `<button>` 数量 `0`；
+  - 桌面 `1280/1280`、手机 `390/390` 零溢出；`made porridge` 选区自然连续、`relief.` 标点同行不掉行；`#article-sel-bar` 精确停靠在底栏上方（`barBottom: 770 <= navTop: 780`）；`短语详情` 弹窗、`本句中`、`+ for / + to` 扩词与 `加入词库` 全部通过。
+
 
 
 

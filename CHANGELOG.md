@@ -9,7 +9,8 @@
 
 | 版本 | 日期 | Git 标签 | 关联提交 | Schema | 核心主题 |
 | :--- | :--- | :--- | :--- | :---: | :--- |
-| **v1.3.4** | 2026-12-22 | `v1.3.4` | 本次提交 | `v1` | 识词/贴词双阶段纠错（`auditWords`）与防漏词（原文抄录、`totalVisible`、模糊占位、1920px 压缩、点图放大与补拍追加） |
+| **v1.3.5** | 2026-12-22 | `v1.3.5` | 本次提交 | `v1` | 修复短文 iOS 选词与标点孤行（纯内联可选中 `span` + 标点不换行），支持全文任意词点查与短语双通道查询（`lookupTermInContext`） |
+| **v1.3.4** | 2026-12-22 | `v1.3.4` | `cb8112d` | `v1` | 识词/贴词双阶段纠错（`auditWords`）与防漏词（原文抄录、`totalVisible`、模糊占位、1920px 压缩、点图放大与补拍追加） |
 | **v1.3.3** | 2026-12-22 | `v1.3.3` | `81d7a39`, `0e05868` | `v1` | 词库改为紧凑列表行（单卡分隔线）+ 每页 30 词分页，搜索/筛选自动回第 1 页并保焦 |
 | **v1.3.2** | 2026-12-22 | `v1.3.2` | `c961865`, `f654b3c` | `v1` | 短文默认不保存（仅驻留会话内存），新增「收藏 / 已收藏」切换与「已收藏短文」清空全部 |
 | **v1.3.1** | 2026-12-22 | `v1.3.1` | `c669779`, `1764c15` | `v1` | AI 语义自动分篇（`planArticleGroups` 判断合 1 篇或拆 2–3 篇、失败显式报错可重试/手动均分）与精简短文无字数下限 |
@@ -25,10 +26,10 @@
 **常用版本比对与回滚命令**：
 ```powershell
 # 查看各里程碑差异摘要
-git diff baseline-phase1-audit-fix1..v1.3.4 --stat
+git diff baseline-phase1-audit-fix1..v1.3.5 --stat
 
 # 切换到指定历史基线查看或回滚
-git checkout v1.3.4
+git checkout v1.3.5
 ```
 
 ---
@@ -37,6 +38,23 @@ git checkout v1.3.4
 
 - **Phase 2**：实用语法模块（`EL.Grammar`）、词+语法双目标造句联动、网页原生 `SpeechRecognition` 语音输入、短文阅读理解题。
 - **Phase 3**：基于 GitHub Gist 的免费跨端云同步（替换 `EL.Store.SyncAdapter` 占位）、Service Worker 离线缓存完善、成长趋势可视化。
+
+---
+
+## [v1.3.5] - 2026-12-22 · `v1.3.5`
+
+> **定位**：修复 iPhone Safari 短文选词割裂与标点孤行问题，并将单词详情卡推广到短文每个单词及短语；零 `Schema v1` 变更。
+
+### 修复与新增
+- **选词与标点排版修复**（`js/modules/vocab.js`、`css/style.css`）：短文高亮由 `<button>` 改为纯可选中内联 `<span>`（保持 `role="button"` 与 XSS 转义）；收敛 `.target-word-hl` 水平边距并添加 `box-decoration-break: clone`；将词尾紧贴标点（如 `relief.`、`apology."`）绑定进 `.art-word-wrap`（`white-space: nowrap`），消除标点孤行；兼容多词目标短语（如 `gold medal`）整体匹配。
+- **全文点词查义**（`js/llm.js`、`js/modules/vocab.js`）：新增 `EL.LLM.lookupTermInContext({ term, contextSentence })` 语境查词与会话内存缓存 `lookupCache`（上限 100 条 FIFO）；词库已有词（含变形原形）`0ms` 零 token 秒开，未收录词秒开弹窗并突出显示 `本句中` 释义，失败显式报错并提供「重试查词」；提供「加入词库」（`source: "manual"`、`topic: "短文查词"`）与「去造句」。
+- **短语双通道查询**（`js/modules/vocab.js`、`css/style.css`）：
+  1. 原生划词 / 长按选短语：监听 `selectionchange`（`120ms` 防抖），在底栏上方弹出 `#article-sel-bar`（`查短语` / `朗读` / `×`），不遮挡 iOS 原生 `Copy | Search` 菜单；
+  2. 弹窗内一键扩词：提供 `← + 前一词` / `+ 后一词 →` / `重置`，单手即可把单词扩为短语重查。
+- **版本与缓存对齐**：`DESIGN_AND_TECH_SPEC.md` 升至 `v1.3.5`，`APP_VERSION = "v1.3.5"`，`index.html` 升至 `?v=1.3.5`。
+
+### 涉及文件
+- `DESIGN_AND_TECH_SPEC.md`、`index.html`、`css/style.css`、`js/llm.js`、`js/modules/vocab.js`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md`
 
 ---
 

@@ -869,26 +869,119 @@ button:focus-visible,
 
 /* Interactive Article */
 .article-body {
-  font-size: 16px;
-  line-height: 1.85;
+  font-size: 16.5px;
+  line-height: 1.9;
   white-space: pre-wrap;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.art-word-wrap {
+  white-space: nowrap;
+}
+
+.art-word {
+  display: inline;
+  cursor: pointer;
+  border-radius: 3px;
+  user-select: text;
+  -webkit-user-select: text;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.art-word:active {
+  background: var(--primary-soft);
 }
 
 .target-word-hl {
   display: inline;
-  padding: 1px 6px;
-  margin: 0 1px;
+  padding: 0 3px;
+  margin: 0;
   border: 0;
-  border-radius: 6px;
+  border-radius: 4px;
   background: var(--warn-soft);
   color: var(--ink);
   font-weight: 700;
   border-bottom: 2px solid var(--warn);
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .target-word-hl:hover {
   background: var(--primary-soft);
   border-bottom-color: var(--primary);
+}
+
+.selection-lookup-bar {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  bottom: calc(var(--bnav-h) + env(safe-area-inset-bottom, 0px) + 10px);
+  z-index: 45;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--primary);
+  background: var(--surface);
+  box-shadow: 0 8px 24px rgba(18, 28, 56, 0.18);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+@media (min-width: 768px) {
+  .selection-lookup-bar {
+    left: calc(var(--sidebar-w) + 24px);
+    right: 24px;
+    bottom: 20px;
+    max-width: 680px;
+    margin: 0 auto;
+  }
+}
+
+.sel-bar-term {
+  font-size: 13px;
+  color: var(--ink);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1 1 140px;
+}
+
+.sel-bar-actions {
+  flex-shrink: 0;
+}
+
+.popup-expand-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+.popup-context-meaning {
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--primary-soft);
+  color: var(--ink);
+  font-size: 14px;
+}
+
+.popup-context-box {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border-left: 3px solid var(--border);
+  background: var(--surface-2);
+  font-size: 13px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
 }
 
 /* Sentence Lab */

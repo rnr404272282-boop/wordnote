@@ -52,6 +52,14 @@
   let dictKeyHandler = null;
 
   // Article state (generated articles stay in memory until explicitly favorited)
+  const LOOKUP_CACHE_MAX = 100;
+  const lookupCache = new Map();
+  let lookupRunId = 0;
+  let articleTokens = [];
+  let selectedPhraseText = "";
+  let selectedPhraseSentence = "";
+  let selectionChangeHandler = null;
+  let selectionDebounceTimer = null;
   let articleStyle = "日常故事";
   let selectedArticleWords = [];
   let tempArticles = [];
@@ -2397,8 +2405,55 @@
     return branches;
   }
 
+  function findSentenceRange(text, start, end) {
+    const src = String(text || "");
+    const len = src.length;
+    const isBoundaryAt = (idx) => {
+      const ch = src[idx];
+      if (ch === "\n" || ch === "!" || ch === "?") return true;
+      if (ch === ".") {
+        const tail4 = src.slice(Math.max(0, idx - 3), idx + 1).toLowerCase();
+        if (/(?:a\.m|p\.m|mr|ms|mrs|dr|st)\.$/.test(tail4)) {
+          return false;
+        }
+        const next = src[idx + 1] || "";
+        return !next || /\s/.test(next) || /["'”’)\]]/.test(next);
+      }
+      return false;
+    };
+
+    let s = Math.max(0, start);
+    while (s > 0) {
+      if (src[s - 1] === "\n") break;
+      if (isBoundaryAt(s - 1) && (s >= len || /\s/.test(src[s - 1]) || /\s/.test(src[s]))) break;
+      if ((src[s - 1] === "!" || src[s - 1] === "?") && /\s/.test(src[s] || " ")) break;
+      if (src[s - 1] === "." && isBoundaryAt(s - 1) && /\s/.test(src[s] || " ")) break;
+      s -= 1;
+    }
+    while (s < len && /\s/.test(src[s])) s += 1;
+
+    let e = Math.min(len, end);
+    while (e < len) {
+      if (src[e] === "\n") break;
+      if (isBoundaryAt(e)) {
+        e += 1;
+        while (e < len && /["'”’)\]]/.test(src[e])) e += 1;
+        break;
+      }
+      e += 1;
+    }
+    return {
+      sentStart: s,
+      sentEnd: e,
+      sentence: src.slice(s, e).replace(/\s+/g, " ").trim().slice(0, 320)
+    };
+  }
+
   function highlightArticleContent(content, targetWords) {
     const text = String(content || "");
+    articleTokens = [];
+    if (!text) return "";
+
     const dedupMap = new Map();
     (targetWords || []).forEach((w) => {
       const clean = String(w || "").trim();
@@ -2407,7 +2462,6 @@
       }
     });
     const sortedTargets = Array.from(dedupMap.values()).sort((a, b) => b.length - a.length);
-    if (!sortedTargets.length) return EL.escapeHtml(text);
 
     const matchers = [];
     const allPatterns = [];
@@ -2422,14 +2476,67 @@
       });
     });
 
-    const regex = new RegExp(`\\b(${allPatterns.join("|")})\\b`, "gi");
+    const targetRegex = allPatterns.length
+      ? new RegExp(`\\b(${allPatterns.join("|")})\\b`, "gi")
+      : null;
+
+    const pushTokenSpan = (rawWord, start, end, canonical, isTarget, trailingPunct) => {
+      const sr = findSentenceRange(text, start, end);
+      const tokIdx = articleTokens.length;
+      articleTokens.push({
+        text: rawWord,
+        start,
+        end,
+        canonical: canonical || rawWord,
+        isTarget: Boolean(isTarget),
+        sentStart: sr.sentStart,
+        sentEnd: sr.sentEnd
+      });
+      const cls = isTarget ? "art-word target-word-hl" : "art-word";
+      const a11y = isTarget ? ' role="button" tabindex="0"' : "";
+      const spanHtml = `<span class="${cls}" data-article-word="${EL.escapeHtml(canonical || rawWord)}" data-tok-idx="${tokIdx}"${a11y}>${EL.escapeHtml(rawWord)}</span>`;
+      if (trailingPunct) {
+        return `<span class="art-word-wrap">${spanHtml}${EL.escapeHtml(trailingPunct)}</span>`;
+      }
+      return spanHtml;
+    };
+
+    const wrapPlainSegment = (segment, segOffset) => {
+      if (!segment) return "";
+      const wordRe = /[A-Za-z]+(?:['’\-][A-Za-z]+)*/g;
+      let res = "";
+      let cursor = 0;
+      let wm;
+      while ((wm = wordRe.exec(segment)) !== null) {
+        if (wm.index > cursor) {
+          res += EL.escapeHtml(segment.slice(cursor, wm.index));
+        }
+        const matched = wm[0];
+        const absStart = segOffset + wm.index;
+        const absEnd = absStart + matched.length;
+        const afterLocal = segment.slice(wm.index + matched.length);
+        const punctMatch = afterLocal.match(/^([.,;:!?”’)\]'"]+)/);
+        const trailing = punctMatch ? punctMatch[1] : "";
+        res += pushTokenSpan(matched, absStart, absEnd, matched, false, trailing);
+        cursor = wm.index + matched.length + trailing.length;
+        wordRe.lastIndex = cursor;
+      }
+      if (cursor < segment.length) {
+        res += EL.escapeHtml(segment.slice(cursor));
+      }
+      return res;
+    };
+
+    if (!targetRegex) {
+      return wrapPlainSegment(text, 0);
+    }
+
     let out = "";
     let lastIndex = 0;
     let match;
-
-    while ((match = regex.exec(text)) !== null) {
+    while ((match = targetRegex.exec(text)) !== null) {
       if (match.index > lastIndex) {
-        out += EL.escapeHtml(text.slice(lastIndex, match.index));
+        out += wrapPlainSegment(text.slice(lastIndex, match.index), lastIndex);
       }
       const matchedText = match[0];
       const lowerMatched = matchedText.toLowerCase();
@@ -2438,14 +2545,147 @@
         const hit = matchers.find((m) => m.re.test(matchedText));
         if (hit) canonical = hit.word;
       }
-      out += `<button type="button" class="target-word-hl" data-article-word="${EL.escapeHtml(canonical || matchedText)}">${EL.escapeHtml(matchedText)}</button>`;
-      lastIndex = regex.lastIndex;
+      const absStart = match.index;
+      const absEnd = absStart + matchedText.length;
+      const afterText = text.slice(absEnd);
+      const punctMatch = afterText.match(/^([.,;:!?”’)\]'"]+)/);
+      const trailing = punctMatch ? punctMatch[1] : "";
+      out += pushTokenSpan(matchedText, absStart, absEnd, canonical || matchedText, true, trailing);
+      lastIndex = absEnd + trailing.length;
+      targetRegex.lastIndex = lastIndex;
     }
 
     if (lastIndex < text.length) {
-      out += EL.escapeHtml(text.slice(lastIndex));
+      out += wrapPlainSegment(text.slice(lastIndex), lastIndex);
     }
     return out;
+  }
+
+  function lookupCacheKey(term, sentence) {
+    return `${String(term || "").trim().toLowerCase()}||${String(sentence || "").replace(/\s+/g, " ").trim().slice(0, 120)}`;
+  }
+
+  function lookupCacheGet(term, sentence) {
+    const k = lookupCacheKey(term, sentence);
+    return lookupCache.has(k) ? lookupCache.get(k) : null;
+  }
+
+  function lookupCacheSet(term, sentence, data) {
+    const k = lookupCacheKey(term, sentence);
+    if (lookupCache.has(k)) lookupCache.delete(k);
+    lookupCache.set(k, data);
+    while (lookupCache.size > LOOKUP_CACHE_MAX) {
+      const oldest = lookupCache.keys().next().value;
+      lookupCache.delete(oldest);
+    }
+  }
+
+  function cleanupSelectionListener() {
+    if (selectionDebounceTimer) {
+      clearTimeout(selectionDebounceTimer);
+      selectionDebounceTimer = null;
+    }
+    if (selectionChangeHandler) {
+      document.removeEventListener("selectionchange", selectionChangeHandler);
+      selectionChangeHandler = null;
+    }
+    selectedPhraseText = "";
+    selectedPhraseSentence = "";
+  }
+
+  function updateSelectionBarDom() {
+    if (!rootEl) return;
+    const bar = rootEl.querySelector("#article-sel-bar");
+    if (!bar) return;
+    if (!selectedPhraseText) {
+      bar.hidden = true;
+      bar.innerHTML = "";
+      return;
+    }
+    const label = selectedPhraseText.length > 28
+      ? selectedPhraseText.slice(0, 28) + "..."
+      : selectedPhraseText;
+    bar.hidden = false;
+    bar.innerHTML = `
+      <span class="sel-bar-term">已选：<strong>${EL.escapeHtml(label)}</strong></span>
+      <div class="row sel-bar-actions">
+        <button type="button" class="btn btn-sm btn-primary" id="btn-sel-lookup">查短语</button>
+        <button type="button" class="btn btn-sm btn-soft" id="btn-sel-speak">朗读</button>
+        <button type="button" class="btn btn-sm btn-ghost" id="btn-sel-clear" aria-label="清除选择">×</button>
+      </div>
+    `;
+    const lookupBtn = bar.querySelector("#btn-sel-lookup");
+    const speakBtn = bar.querySelector("#btn-sel-speak");
+    const clearBtn = bar.querySelector("#btn-sel-clear");
+    if (lookupBtn) {
+      lookupBtn.addEventListener("click", () => {
+        const term = selectedPhraseText;
+        const sentence = selectedPhraseSentence;
+        if (!term) return;
+        selectedPhraseText = "";
+        selectedPhraseSentence = "";
+        updateSelectionBarDom();
+        openArticleWordPopup(term, { contextSentence: sentence });
+      });
+    }
+    if (speakBtn) {
+      speakBtn.addEventListener("click", () => {
+        if (selectedPhraseText) EL.Speech.speakWord(selectedPhraseText);
+      });
+    }
+    if (clearBtn) {
+      clearBtn.addEventListener("click", () => {
+        selectedPhraseText = "";
+        selectedPhraseSentence = "";
+        updateSelectionBarDom();
+        try {
+          const sel = global.getSelection && global.getSelection();
+          if (sel && typeof sel.removeAllRanges === "function") sel.removeAllRanges();
+        } catch (_) {}
+      });
+    }
+  }
+
+  function extractArticleSelection() {
+    if (!rootEl || activeSubTab !== "article") return null;
+    const modal = document.getElementById("modal-root");
+    if (modal && !modal.hidden) return null;
+    const bodyEl = rootEl.querySelector(".article-body");
+    const sel = global.getSelection && global.getSelection();
+    if (!bodyEl || !sel || sel.isCollapsed || !sel.rangeCount) return null;
+    const isInside = (node) => {
+      if (!node) return false;
+      return node === bodyEl || (typeof bodyEl.contains === "function" && bodyEl.contains(node));
+    };
+    if (!isInside(sel.anchorNode) || !isInside(sel.focusNode)) return null;
+    const raw = String(sel.toString() || "").replace(/\s+/g, " ").trim();
+    const cleaned = raw.replace(/^[^A-Za-z]+|[^A-Za-z]+$/g, "").trim();
+    if (!cleaned || cleaned.length > 80 || !/[A-Za-z]/.test(cleaned)) return null;
+    const current = getActiveArticle();
+    const fullText = (current && current.content) || bodyEl.textContent || "";
+    const pos = fullText.toLowerCase().indexOf(cleaned.toLowerCase());
+    const sentence = pos >= 0
+      ? findSentenceRange(fullText, pos, pos + cleaned.length).sentence
+      : "";
+    return { text: cleaned, sentence };
+  }
+
+  function bindArticleSelectionListener() {
+    cleanupSelectionListener();
+    if (activeSubTab !== "article" || !getActiveArticle()) return;
+    selectionChangeHandler = () => {
+      if (selectionDebounceTimer) clearTimeout(selectionDebounceTimer);
+      selectionDebounceTimer = setTimeout(() => {
+        const picked = extractArticleSelection();
+        const nextText = picked ? picked.text : "";
+        const nextSent = picked ? picked.sentence : "";
+        if (nextText === selectedPhraseText && nextSent === selectedPhraseSentence) return;
+        selectedPhraseText = nextText;
+        selectedPhraseSentence = nextSent;
+        updateSelectionBarDom();
+      }, 120);
+    };
+    document.addEventListener("selectionchange", selectionChangeHandler);
   }
 
   function renderBatchArticleBanner(articles) {
@@ -2627,7 +2867,7 @@
                   <h3 style="margin:0;">${EL.escapeHtml(current.title || "Daily Reading")}</h3>
                   <span class="hint">
                     ${current.partTotal > 1 ? `第 ${EL.escapeHtml(current.partIndex)}/${EL.escapeHtml(current.partTotal)} 篇 · ` : ""}
-                    ${EL.escapeHtml(current.style || "短文")} · ${EL.escapeHtml(current.date || "")} · 点高亮词查义
+                    ${EL.escapeHtml(current.style || "短文")} · ${EL.escapeHtml(current.date || "")} · 点任意词查义 · 划词查短语
                   </span>
                 </div>
                 <div class="row">
@@ -2706,6 +2946,8 @@
             </div>`
           : ""
       }
+
+      <div id="article-sel-bar" class="selection-lookup-bar" hidden></div>
     `;
   }
 
@@ -2822,6 +3064,7 @@
     syncQueuesWithStore();
     if (activeSubTab !== "dictation") cleanupDictationKeys();
     if (activeSubTab !== "learn" && activeSubTab !== "review") cleanupFlashcardKeys();
+    if (activeSubTab !== "article") cleanupSelectionListener();
     if (activeSubTab !== "learn" || scanStep !== "entry" || (activeSession && activeSession.kind === "learn")) {
       cleanupPasteListener();
     }
@@ -2906,37 +3149,303 @@
     });
   }
 
-  function openArticleWordPopup(term) {
-    const wordObj = EL.Store.getWord(term);
-    if (!wordObj) {
-      EL.App.openModal(`
-        <div class="stack">
-          <div class="row-between">
-            <h3 style="margin:0;">${EL.escapeHtml(term)}</h3>
-            <button type="button" class="btn btn-sm btn-ghost" id="modal-term-close">关闭</button>
+  function buildExpandRowHtml(tokRange) {
+    if (!tokRange || !articleTokens.length) return "";
+    const curStart = articleTokens[tokRange.startIdx];
+    const curEnd = articleTokens[tokRange.endIdx];
+    if (!curStart || !curEnd) return "";
+    const spanLen = tokRange.endIdx - tokRange.startIdx + 1;
+    const prevTok = tokRange.startIdx > 0 ? articleTokens[tokRange.startIdx - 1] : null;
+    const nextTok = tokRange.endIdx < articleTokens.length - 1 ? articleTokens[tokRange.endIdx + 1] : null;
+    const canPrev = Boolean(prevTok && prevTok.sentStart === curStart.sentStart && spanLen < 6);
+    const canNext = Boolean(nextTok && nextTok.sentStart === curEnd.sentStart && spanLen < 6);
+    const canReset = spanLen > 1;
+    if (!canPrev && !canNext && !canReset) return "";
+    return `
+      <div class="popup-expand-row">
+        <span class="hint">扩为短语：</span>
+        ${canPrev ? `<button type="button" class="btn btn-sm btn-ghost" data-expand-dir="prev">← + ${EL.escapeHtml(prevTok.text)}</button>` : ""}
+        ${canNext ? `<button type="button" class="btn btn-sm btn-ghost" data-expand-dir="next">+ ${EL.escapeHtml(nextTok.text)} →</button>` : ""}
+        ${canReset ? `<button type="button" class="btn btn-sm btn-ghost" data-expand-dir="reset">重置</button>` : ""}
+      </div>
+    `;
+  }
+
+  function renderLookupCardBody(displayTerm, entry, contextSentence, opts) {
+    const options = opts || {};
+    const titleWord = (entry && entry.word) || displayTerm;
+    const showOrig = displayTerm.toLowerCase() !== titleWord.toLowerCase();
+    const collocs = entry && Array.isArray(entry.collocations)
+      ? entry.collocations.map((c) => `<span class="tag">${EL.escapeHtml(c)}</span>`).join("")
+      : "";
+    const ctxBox = contextSentence
+      ? `<div class="popup-context-box">
+          <div class="hint" style="font-size:11px;margin-bottom:2px;">原文语境</div>
+          <div>${EL.escapeHtml(contextSentence)}</div>
+        </div>`
+      : "";
+
+    if (options.loading) {
+      return `
+        <div class="word-card">
+          <div class="word-head">
+            <div><span class="word-term">${EL.escapeHtml(displayTerm)}</span></div>
+            ${renderAudioButtons(displayTerm)}
           </div>
-          ${renderAudioButtons(term)}
-          <div class="hint">该词暂未单独收录在词库中。</div>
+          ${ctxBox}
+          <div class="row" style="padding:10px 0;">
+            <span class="spinner"></span>
+            <span class="hint">正在结合句子查释义...</span>
+          </div>
         </div>
-      `);
-      const mrUnknown = document.getElementById("modal-root");
-      mrUnknown.querySelector("#modal-term-close").addEventListener("click", () => EL.App.closeModal());
-      bindCommonWordActions(mrUnknown);
-    } else {
+      `;
+    }
+
+    if (options.error) {
+      return `
+        <div class="word-card">
+          <div class="word-head">
+            <div><span class="word-term">${EL.escapeHtml(displayTerm)}</span></div>
+            ${renderAudioButtons(displayTerm)}
+          </div>
+          ${ctxBox}
+          <div class="fc-entry-error" style="margin-top:4px;">AI 查词失败：${EL.escapeHtml(options.error)}</div>
+          <div class="row-between" style="margin-top:6px;">
+            <span class="hint">该词暂未单独收录在词库中。</span>
+            <button type="button" class="btn btn-sm btn-soft" id="btn-lookup-retry">重试查词</button>
+          </div>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="word-card">
+        <div class="word-head">
+          <div>
+            <span class="word-term">${EL.escapeHtml(titleWord)}</span>
+            ${entry.pos ? `<span class="tag">${EL.escapeHtml(entry.pos)}</span>` : ""}
+            ${entry.cefr ? `<span class="cefr-badge">${EL.escapeHtml(entry.cefr)}</span>` : ""}
+            ${showOrig ? `<span class="hint" style="margin-left:4px;">原文：${EL.escapeHtml(displayTerm)}</span>` : ""}
+          </div>
+          ${renderAudioButtons(titleWord)}
+        </div>
+        ${entry.usIpa || entry.ukIpa ? `<div class="word-ipa">US ${EL.escapeHtml(entry.usIpa || "-")} &nbsp;·&nbsp; UK ${EL.escapeHtml(entry.ukIpa || "-")}</div>` : ""}
+        ${entry.contextMeaning ? `<div class="popup-context-meaning"><strong>本句中：</strong>${EL.escapeHtml(entry.contextMeaning)}</div>` : ""}
+        <div><strong>常用释义：</strong>${EL.escapeHtml(entry.meaning)}</div>
+        ${collocs ? `<div class="chip-list">${collocs}</div>` : ""}
+        ${
+          entry.example
+            ? `<div class="example-box">
+                <div class="row-between">
+                  <span>${EL.escapeHtml(entry.example)}</span>
+                  <button type="button" class="audio-btn" data-speak-text="${EL.escapeHtml(entry.example)}">${ICON_SPEAKER} 读例句</button>
+                </div>
+                ${entry.exampleZh ? `<div class="hint" style="margin-top:4px;">${EL.escapeHtml(entry.exampleZh)}</div>` : ""}
+              </div>`
+            : ""
+        }
+        ${entry.tip ? `<div class="hint">助记：${EL.escapeHtml(entry.tip)}</div>` : ""}
+        ${ctxBox}
+        <div class="row-between" style="margin-top:4px;">
+          <button type="button" class="btn btn-sm btn-primary" id="btn-lookup-save">加入词库</button>
+          <button type="button" class="btn btn-sm btn-soft" id="btn-lookup-sentence">去造句</button>
+        </div>
+      </div>
+    `;
+  }
+
+  function openArticleWordPopup(term, meta) {
+    const options = meta && typeof meta === "object" ? meta : {};
+    const cleanTerm = String(term || "").trim();
+    if (!cleanTerm) return;
+
+    const myRun = ++lookupRunId;
+    const tokRange = options.tokRange || null;
+    const origTokRange = options.origTokRange || tokRange;
+    const contextSentence = String(options.contextSentence || "").trim();
+    const articleContent = options.articleContent || ((getActiveArticle() && getActiveArticle().content) || "");
+    const expandHtml = buildExpandRowHtml(tokRange);
+
+    const isSingleTok = !tokRange || tokRange.startIdx === tokRange.endIdx;
+    let wordObj = EL.Store.getWord(cleanTerm);
+    if (!wordObj && isSingleTok && options.canonical) {
+      wordObj = EL.Store.getWord(options.canonical);
+    }
+
+    const bindExpandActions = (mr) => {
+      if (!mr || !tokRange) return;
+      mr.querySelectorAll("[data-expand-dir]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const dir = btn.getAttribute("data-expand-dir");
+          let nextRange = null;
+          if (dir === "prev" && tokRange.startIdx > 0) {
+            nextRange = { startIdx: tokRange.startIdx - 1, endIdx: tokRange.endIdx };
+          } else if (dir === "next" && tokRange.endIdx < articleTokens.length - 1) {
+            nextRange = { startIdx: tokRange.startIdx, endIdx: tokRange.endIdx + 1 };
+          } else if (dir === "reset" && origTokRange) {
+            nextRange = { startIdx: origTokRange.startIdx, endIdx: origTokRange.endIdx };
+          }
+          if (!nextRange || !articleTokens[nextRange.startIdx] || !articleTokens[nextRange.endIdx]) return;
+          const phrase = articleContent
+            .slice(articleTokens[nextRange.startIdx].start, articleTokens[nextRange.endIdx].end)
+            .replace(/\s+/g, " ")
+            .trim();
+          if (!phrase) return;
+          const nextCtx = findSentenceRange(
+            articleContent,
+            articleTokens[nextRange.startIdx].start,
+            articleTokens[nextRange.endIdx].end
+          ).sentence;
+          openArticleWordPopup(phrase, {
+            canonical: nextRange.startIdx === nextRange.endIdx ? articleTokens[nextRange.startIdx].canonical : phrase,
+            contextSentence: nextCtx || contextSentence,
+            tokRange: nextRange,
+            origTokRange,
+            articleContent
+          });
+        });
+      });
+    };
+
+    const showModalHtml = (headerTitle, bodyHtml, onReady) => {
       EL.App.openModal(`
         <div class="stack">
           <div class="row-between">
-            <h3 style="margin:0;">单词详情</h3>
+            <h3 style="margin:0;">${EL.escapeHtml(headerTitle)}</h3>
             <button type="button" class="btn btn-sm btn-ghost" id="modal-word-close">关闭</button>
           </div>
-          ${renderWordCard(wordObj, { showActions: true })}
+          ${expandHtml}
+          ${bodyHtml}
         </div>
       `);
       const mr = document.getElementById("modal-root");
-      mr.querySelector("#modal-word-close").addEventListener("click", () => EL.App.closeModal());
+      if (!mr) return;
+      const closeBtn = mr.querySelector("#modal-word-close");
+      if (closeBtn) {
+        closeBtn.addEventListener("click", () => {
+          lookupRunId += 1;
+          EL.App.closeModal();
+        });
+      }
       bindCommonWordActions(mr);
+      bindExpandActions(mr);
+      if (typeof onReady === "function") onReady(mr);
+    };
+
+    const bindResolvedLookupActions = (mr, entry) => {
+      const saveBtn = mr.querySelector("#btn-lookup-save");
+      if (saveBtn) {
+        saveBtn.addEventListener("click", async () => {
+          const rec = await EL.Store.upsertWord({
+            word: entry.word || cleanTerm,
+            ukIpa: entry.ukIpa || "",
+            usIpa: entry.usIpa || "",
+            pos: entry.pos || "",
+            meaning: entry.meaning,
+            collocations: entry.collocations || [],
+            example: entry.example || "",
+            exampleZh: entry.exampleZh || "",
+            tip: entry.tip || "",
+            cefr: entry.cefr || "",
+            topic: "短文查词",
+            source: "manual",
+            status: "learning"
+          });
+          if (rec) {
+            EL.App.toast(`已加入词库：${rec.word}`, "success");
+            openArticleWordPopup(rec.word, {
+              canonical: rec.word,
+              contextSentence,
+              tokRange,
+              origTokRange,
+              articleContent
+            });
+          }
+        });
+      }
+      const sentBtn = mr.querySelector("#btn-lookup-sentence");
+      if (sentBtn) {
+        sentBtn.addEventListener("click", async () => {
+          let rec = EL.Store.getWord(entry.word || cleanTerm);
+          if (!rec) {
+            rec = await EL.Store.upsertWord({
+              word: entry.word || cleanTerm,
+              ukIpa: entry.ukIpa || "",
+              usIpa: entry.usIpa || "",
+              pos: entry.pos || "",
+              meaning: entry.meaning,
+              collocations: entry.collocations || [],
+              example: entry.example || "",
+              exampleZh: entry.exampleZh || "",
+              tip: entry.tip || "",
+              cefr: entry.cefr || "",
+              topic: "短文查词",
+              source: "manual",
+              status: "learning"
+            });
+          }
+          if (rec) {
+            EL.App.closeModal();
+            EL.Sentence.launchWithWords([rec.key]);
+          }
+        });
+      }
+    };
+
+    const headerTitle = cleanTerm.includes(" ") ? "短语详情" : "单词详情";
+    if (wordObj) {
+      showModalHtml(headerTitle, renderWordCard(wordObj, { showActions: true }));
+      EL.Speech.speakWord(wordObj.word);
+      return;
     }
-    EL.Speech.speakWord(term);
+
+    const cached = lookupCacheGet(cleanTerm, contextSentence);
+    if (cached) {
+      showModalHtml(headerTitle, renderLookupCardBody(cleanTerm, cached, contextSentence), (mr) => {
+        bindResolvedLookupActions(mr, cached);
+      });
+      EL.Speech.speakWord(cleanTerm);
+      return;
+    }
+
+    const runLookup = async () => {
+      showModalHtml(headerTitle, renderLookupCardBody(cleanTerm, null, contextSentence, { loading: true }));
+      if (!EL.LLM || typeof EL.LLM.lookupTermInContext !== "function") {
+        if (myRun !== lookupRunId) return;
+        showModalHtml(headerTitle, renderLookupCardBody(cleanTerm, null, contextSentence, { error: "查词模块不可用" }), (mr) => {
+          const retry = mr.querySelector("#btn-lookup-retry");
+          if (retry) retry.addEventListener("click", runLookup);
+        });
+        return;
+      }
+      try {
+        const entry = await EL.LLM.lookupTermInContext({ term: cleanTerm, contextSentence });
+        if (myRun !== lookupRunId) return;
+        const modalRoot = document.getElementById("modal-root");
+        if (modalRoot && modalRoot.hidden) return;
+        lookupCacheSet(cleanTerm, contextSentence, entry);
+        showModalHtml(headerTitle, renderLookupCardBody(cleanTerm, entry, contextSentence), (mr) => {
+          bindResolvedLookupActions(mr, entry);
+        });
+      } catch (err) {
+        if (myRun !== lookupRunId) return;
+        const modalRoot = document.getElementById("modal-root");
+        if (modalRoot && modalRoot.hidden) return;
+        showModalHtml(
+          headerTitle,
+          renderLookupCardBody(cleanTerm, null, contextSentence, {
+            error: (err && err.message) || "查词请求失败"
+          }),
+          (mr) => {
+            const retry = mr.querySelector("#btn-lookup-retry");
+            if (retry) retry.addEventListener("click", runLookup);
+          }
+        );
+      }
+    };
+
+    EL.Speech.speakWord(cleanTerm);
+    runLookup();
   }
 
   function bindCommonWordActions(scope) {
@@ -3624,11 +4133,54 @@
       });
     }
 
-    rootEl.querySelectorAll("[data-article-word]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        openArticleWordPopup(btn.getAttribute("data-article-word"));
+    const articleBodyEl = rootEl.querySelector(".article-body");
+    if (articleBodyEl) {
+      const handleArticleWordActivate = (targetEl) => {
+        if (!targetEl) return;
+        const idxRaw = targetEl.getAttribute("data-tok-idx");
+        const tokIdx = idxRaw !== null && idxRaw !== "" ? Number(idxRaw) : NaN;
+        const current = getActiveArticle();
+        const content = (current && current.content) || "";
+        if (Number.isInteger(tokIdx) && articleTokens[tokIdx]) {
+          const tok = articleTokens[tokIdx];
+          const ctx = findSentenceRange(content, tok.start, tok.end).sentence;
+          openArticleWordPopup(tok.text, {
+            canonical: tok.canonical,
+            contextSentence: ctx,
+            tokRange: { startIdx: tokIdx, endIdx: tokIdx },
+            origTokRange: { startIdx: tokIdx, endIdx: tokIdx },
+            articleContent: content
+          });
+          return;
+        }
+        const wordAttr = targetEl.getAttribute("data-article-word");
+        if (wordAttr) openArticleWordPopup(wordAttr);
+      };
+
+      articleBodyEl.addEventListener("click", (e) => {
+        const sel = global.getSelection && global.getSelection();
+        if (sel && !sel.isCollapsed && String(sel.toString() || "").trim().length > 0) return;
+        const node = e.target && typeof e.target.closest === "function"
+          ? e.target.closest("[data-article-word]")
+          : null;
+        if (node) handleArticleWordActivate(node);
       });
-    });
+
+      articleBodyEl.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter" && e.key !== " ") return;
+        const node = e.target && typeof e.target.closest === "function"
+          ? e.target.closest(".target-word-hl[data-article-word]")
+          : null;
+        if (node) {
+          e.preventDefault();
+          handleArticleWordActivate(node);
+        }
+      });
+
+      bindArticleSelectionListener();
+    } else {
+      cleanupSelectionListener();
+    }
 
     const toggleSaveArtBtn = rootEl.querySelector("#btn-toggle-save-article");
     if (toggleSaveArtBtn) {
@@ -3826,6 +4378,8 @@
       cleanupDictationKeys();
       cleanupFlashcardKeys();
       cleanupPasteListener();
+      cleanupSelectionListener();
+      lookupRunId += 1;
       EL.Speech.stop();
       isReadingArticle = false;
     }

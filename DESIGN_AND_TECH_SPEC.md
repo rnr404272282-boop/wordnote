@@ -1,6 +1,6 @@
 # WordNote · 设计方案与技术规范（Single Source of Truth）
 
-> **规范版本**：`v1.3.4`（对应 `schemaVersion: 1`，新增识词/贴词双阶段核对 `auditWords`、不可读占位与防漏词数量核对；`v1.3.3` 紧凑词库分页已合入）  
+> **规范版本**：`v1.3.5`（对应 `schemaVersion: 1`，修复短文 iOS 选词与标点孤行，新增全文点词查义、语境 AI 查词 `lookupTermInContext` 与短语双通道查询）  
 > **生效日期**：2026-12-19  
 > **配套文件**：[AGENTS.md](./AGENTS.md)（常驻规则与双窗口协作规范） · [HANDOFF.md](./HANDOFF.md)（阶段状态、基线与交接尾注） · [CHANGELOG.md](./CHANGELOG.md)（版本更新记录）
 
@@ -83,7 +83,7 @@ d:\App\english study\
 
 ### 3.3 安全、跨端与省 Token 工程红线
 
-1. **XSS 防护**：任何用户输入、词库字段及 LLM 返回文本插入 `innerHTML` 前，**必须**经由 `EL.escapeHtml()` 转义；短文高亮必须先逐段转义原文再包裹 `<button type="button" class="target-word-hl">`。
+1. **XSS 防护**：任何用户输入、词库字段及 LLM 返回文本插入 `innerHTML` 前，**必须**经由 `EL.escapeHtml()` 转义；短文高亮与全文点词必须先逐段转义原文再包裹可选中内联 `<span class="art-word target-word-hl" data-article-word="..." role="button" tabindex="0">`（普通词为 `<span class="art-word" data-article-word="...">`），避免 `<button>` 破坏移动端文本选择。
 2. **本地日期规范**：任何涉及「今日」的日期键 `YYYY-MM-DD` **必须**调用 `EL.todayStr()`（使用本地 `Date` 的年/月/日），**严禁**使用 `new Date().toISOString().slice(0, 10)`（UTC 跨日错乱）。
 3. **移动端听写防作弊**：听写输入框 `#dict-input` 必须保留 `autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"`。
 4. **Chrome TTS 15 秒防截断**：整句与长短文朗读必须经 `EL.Speech.speakText()` 按句号/长度（`<=180` 字符）分段串行播放，并通过单调递增 `sessionId` 防止异步音频竞态。
@@ -231,6 +231,7 @@ d:\App\english study\
 - **v1.3.0 向后兼容说明**：`settings` 新增可选同步字段 `visionBaseUrl` / `visionApiKey` / `visionModel`（均默认 `""`，留空复用主接口；`exportJSON(false)` 同步清空 `apiKey` 与 `visionApiKey`）；`words[k]` 新增 `source`（`"ai" | "photo" | "manual"`，默认 `"ai"`）与 `batchId`（默认 `""`），缺省 `cefr` 保留 `""`（配合 `v1.2.1` 保守系数 `0.5`）；`articles[]` 新增 `sourceBatchId`、`partIndex`、`partTotal`、`missingWords: []` 与预留 `grammarPoints: []`（供 `v1.4.0` 抽取语法缓存）。原图仅在内存 `Canvas` 压缩发送，**绝不写入** `Schema v1`、`wordnote_active_session_v1` 或云同步载荷。
 - **v1.3.2 向后兼容说明**：新生成的短文默认仅驻留当前会话内存，用户主动点击「收藏」才调用 `EL.Store.addArticle()` 写入 `Schema v1` 的 `articles` 集合并参与云同步；取消收藏或「清空全部」逐篇调用 `EL.Store.deleteArticle()` 以保留 `tombstones` 防云端复活。存量已保存短文自动归入「已收藏短文」。
 - **v1.3.4 向后兼容说明**：采集确认页新增的拼写/释义核对元数据（`rawWord`、`certainty`、`locationHint`、`auditStatus`、`suggestedWord`、`suggestedMeaning`、`issueNote`、`unreadable`、`totalVisible`）均为页面内存态临时字段，**零 `Schema v1` 变更**，原图仍仅驻留内存并在确认后释放。
+- **v1.3.5 向后兼容说明**：短文全文查词缓存（`lookupCache`）、分词表与划词选中短语仅驻留页面内存，**零 `Schema v1` 变更**；用户点击「加入词库」时复用 `source: "manual"`、`topic: "短文查词"` 写入 `words`。
 - Phase 2 新增字段（如 `grammarProgress`）必须通过 `normalizeState()` 向后兼容缺省初始化，不得修改或删除以上任何既有键名。
 
 ### 4.3 模块公开 API 签名契约
@@ -241,7 +242,7 @@ d:\App\english study\
 | **`EL.Store`** | `init()` · `getState()` · `save()` · `updateSettings(partial)` · `upsertWord(wordObj, opts)` · `getWord(key)` · `deleteWord(key)` · `getAllWords()` · `getTodayWords()` · `getDueWords()` · `getWeakWords(limit)` · `addArticle(article)` · `deleteArticle(id)` · `addSentenceLog(log)` · `recordStudyActivity(shouldSave)` · `exportJSON(includeApiKey)` · `importJSON(rawStr, mode)` · `clearAll()` · `loadSampleData()` · `SyncAdapter: { provider, isConfigured(), push(payload), pull(), syncNow(opts), schedulePush(), testConnection(overrideSync), getStatus() }` *(v1.1.0 提案扩展 `SyncAdapter` 内部方法，`EL.Store` 顶层方法名零变更)* |
 | **`EL.Adaptive`** | `scoreToCEFR(score)` · `cefrToSeedScore(level)` · `recordVocabResult(wordKey, outcome, opts)` · `recordSentenceResult(feedback, targetWords)` · `addWeakTag(key, label, example, skipSave)` · `removeWeakTag(key)` · `addMemoryNote(note, skipSave)` · `removeMemoryNote(index)` · `getTopWeakTags(limit)` · `computeSpellingDiff(typed, expected)` · `buildLearnerContext(opts)` |
 | **`EL.Speech`** | `stop()` · `isSpeaking()` · `speakWord(word, accentOverride, onEnd)` · `speakText(text, accentOverride, onEnd)` · `getVoiceDiagnostics()` |
-| **`EL.LLM`** | `API_PRESETS` · `VISION_PRESETS` · `resolveEndpoint(baseUrl)` · `extractJSON(rawText)` · `chatJSON({ systemPrompt, userPrompt, temperature, maxTokens, overrideConfig })` · `testConnection(overrideConfig)` · `generateWords({ topic, count, extraExcludeWords })` · `extractWordsFromImage({ imageDataUrl, scanMode, existingWords })` · `auditWords({ words })` · `enrichWords({ words })` · `planArticleGroups({ words })` · `generateContextQuiz({ wordObj })` · `generateArticle({ targetWords, style, partIndex, partTotal, avoidTopicHint, themeZh })` · `generateScenario({ targetWords, mode })` · `evaluateSentence({ userInput, targetWords, scenario, mode })` |
+| **`EL.LLM`** | `API_PRESETS` · `VISION_PRESETS` · `resolveEndpoint(baseUrl)` · `extractJSON(rawText)` · `chatJSON({ systemPrompt, userPrompt, temperature, maxTokens, overrideConfig })` · `testConnection(overrideConfig)` · `generateWords({ topic, count, extraExcludeWords })` · `extractWordsFromImage({ imageDataUrl, scanMode, existingWords })` · `auditWords({ words })` · `enrichWords({ words })` · `lookupTermInContext({ term, contextSentence })` · `planArticleGroups({ words })` · `generateContextQuiz({ wordObj })` · `generateArticle({ targetWords, style, partIndex, partTotal, avoidTopicHint, themeZh })` · `generateScenario({ targetWords, mode })` · `evaluateSentence({ userInput, targetWords, scenario, mode })` |
 | **`EL.Vocab`** | `render(container, initialSubTab)` · `openSubTab(tab)` · `onLeave()` |
 | **`EL.Sentence`** | `render(container)` · `launchWithWords(wordKeys)` |
 | **`EL.App`** | `navigate(view)` · `updateChrome()` · `toast(message, type)` · `openModal(html)` · `closeModal()` |
@@ -301,6 +302,7 @@ d:\App\english study\
 7. `auditWords` -> `{ items: [{ word, status, suggestedWord, suggestedMeaning, reason }] }` *(v1.3.4: `status` ∈ `"ok" | "typo" | "meaning_mismatch" | "uncertain"`；使用主文本模型核对拼写与释义一致性，失败或结构非法必须显式抛错，严禁静默标 `ok`)*
 8. `enrichWords` -> `{ words: [{ word, ukIpa, usIpa, pos, meaning, collocations, example, exampleZh, tip, cefr }] }`
 9. `planArticleGroups` -> `{ groups: [{ themeZh, words }], uncoveredAttached }` *(v1.3.1: 1–3 组，所有返回词须映射回输入集合；接口失败显式报错，严禁静默降级)*
+10. `lookupTermInContext` -> `{ word, ukIpa, usIpa, pos, meaning, contextMeaning, collocations, example, exampleZh, tip, cefr }` *(v1.3.5: 结合 `contextSentence` 解释任意单词或短语，必填非空 `meaning`；失败显式报错，严禁静默伪造空释义)*
 
 **错误分类契约**：
 - 缺非本地 API Key 抛出带 `err.code = "CONFIG_MISSING"` 的错误；
@@ -391,4 +393,5 @@ d:\App\english study\
 | `v1.3.1` | 2026-12-22 | Gemini 4 Helium | AI 语义自动分篇与精简短文长度：新增 `EL.LLM.planArticleGroups({ words })` 由 AI 按词义决定写 1 篇或拆 2–3 篇（失败显式报错并提供「重试 / 改按词数均分」手动按钮，严禁静默降级）；移除 `generateArticle` 原 `130-220` 词硬下限，改为尽量简短自然且覆盖全部目标词；`index.html` 升至 `?v=1.3.1` | `DESIGN_AND_TECH_SPEC.md`、`index.html`、`js/llm.js`、`js/modules/vocab.js`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md` | 已实现并验收（`c669779`） |
 | `v1.3.2` | 2026-12-22 | Gemini 4 Helium | 短文默认不保存，改为显式「收藏」持久化：新生成短文（分批与单篇）仅驻留内存，短文卡片新增「收藏 / 已收藏」按钮；原列表更名为「已收藏短文」并新增「清空全部」（走 `deleteArticle` 写入 `tombstones` 防云端复活）；零 Schema 变更 | `DESIGN_AND_TECH_SPEC.md`、`index.html`、`js/modules/vocab.js`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md` | 已实现并验收（`c961865`） |
 | `v1.3.3` | 2026-12-22 | Gemini 4 Helium | 词库紧凑列表行与每页 30 词分页优化（纯展示与分页，零 Schema 与公开契约变更） | `index.html`、`css/style.css`、`js/modules/vocab.js`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md` | 已实现并验收（`81d7a39`） |
-| `v1.3.4` | 2026-12-22 | Gemini 4 Helium | 识词/贴词纠错与防漏词：升级 `extractWordsFromImage` 逐行原文抄录、`totalVisible` 与 `unreadable` 模糊占位；新增 `EL.LLM.auditWords` 主文本模型拼写与词义核对（高亮建议、采纳/忽略、一键采纳、失败显式报错）；提高压缩清晰度至 `1920px`、支持原图点击放大对照弹窗与补拍追加；零 Schema v1 变更 | `DESIGN_AND_TECH_SPEC.md`、`index.html`、`js/llm.js`、`js/modules/vocab.js`、`css/style.css`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md` | 用户已批准方案（按 A / 不再扫 / A 执行） |
+| `v1.3.4` | 2026-12-22 | Gemini 4 Helium | 识词/贴词纠错与防漏词：升级 `extractWordsFromImage` 逐行原文抄录、`totalVisible` 与 `unreadable` 模糊占位；新增 `EL.LLM.auditWords` 主文本模型拼写与词义核对（高亮建议、采纳/忽略、一键采纳、失败显式报错）；提高压缩清晰度至 `1920px`、支持原图点击放大对照弹窗与补拍追加；零 Schema v1 变更 | `DESIGN_AND_TECH_SPEC.md`、`index.html`、`js/llm.js`、`js/modules/vocab.js`、`css/style.css`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md` | 已实现并验收（`cb8112d`） |
+| `v1.3.5` | 2026-12-22 | Gemini 4 Helium | 短文选词修复、全文点词查义与短语双通道查询：短文高亮由 `<button>` 改为纯可选中内联 `<span>` 并绑定词尾标点防孤行；新增 `EL.LLM.lookupTermInContext` 语境查词与内存缓存；支持任意单词点查（词库秒开 / AI 补全 / 突出本句义 / 加入词库 / 去造句）及短语查询（原生划词底部条 + 弹窗内左右扩词）；零 Schema v1 变更 | `DESIGN_AND_TECH_SPEC.md`、`index.html`、`js/llm.js`、`js/modules/vocab.js`、`css/style.css`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md` | 用户已批准方案执行中 |
