@@ -45,13 +45,50 @@
   let dictSubmitted = null; // null | { diff, result, typed }
   let dictKeyHandler = null;
 
-  // Article state
+  // Article state (generated articles stay in memory until explicitly favorited)
   let articleStyle = "日常故事";
   let selectedArticleWords = [];
+  let tempArticles = [];
   let activeArticleId = null;
   let showTranslation = false;
   let isGeneratingArticle = false;
   let isReadingArticle = false;
+
+  function findArticleById(id) {
+    if (!id) return null;
+    const saved = EL.Store.getState().articles || [];
+    const hitSaved = saved.find((a) => a.id === id);
+    if (hitSaved) return hitSaved;
+    return tempArticles.find((a) => a.id === id) || null;
+  }
+
+  function isArticleSaved(id) {
+    if (!id) return false;
+    const saved = EL.Store.getState().articles || [];
+    return saved.some((a) => a.id === id);
+  }
+
+  function getActiveArticle() {
+    const saved = EL.Store.getState().articles || [];
+    return findArticleById(activeArticleId) || tempArticles[0] || saved[0] || null;
+  }
+
+  function buildTempArticle(fields) {
+    return Object.assign(
+      {
+        id: "art_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
+        sourceBatchId: "",
+        partIndex: 1,
+        partTotal: 1,
+        missingWords: [],
+        grammarPoints: [],
+        date: EL.todayStr(),
+        createdAt: Date.now(),
+        updatedAt: Date.now()
+      },
+      fields
+    );
+  }
 
   // Wordbook state
   let wbSearch = "";
@@ -460,8 +497,7 @@
       dictSubmitted = null;
       dictHintVisible = false;
     }
-    const articles = EL.Store.getState().articles || [];
-    if (activeArticleId && !articles.some((a) => a.id === activeArticleId)) {
+    if (activeArticleId && !findArticleById(activeArticleId)) {
       activeArticleId = null;
       showTranslation = false;
     }
@@ -745,11 +781,10 @@
     updateBatchArticleDom();
 
     const prevTitles = [];
-    const articles = EL.Store.getState().articles || [];
     for (let i = 0; i < batch.partStatuses.length; i += 1) {
       if (i === partIdx) continue;
       const aid = batch.partStatuses[i].articleId;
-      const art = aid ? articles.find((a) => a.id === aid) : null;
+      const art = aid ? findArticleById(aid) : null;
       if (art && art.title) prevTitles.push(art.title);
     }
 
@@ -765,7 +800,7 @@
       if (runId !== batchRunId || activeBatch !== batch) return;
       const missingWords = findMissingTargetWords(generated.content, groupWords);
       const oldArticleId = partState.articleId;
-      const saved = await EL.Store.addArticle({
+      const tempItem = buildTempArticle({
         title: generated.title || `Part ${partIdx + 1} Reading`,
         style: batch.style || articleStyle,
         targetWords: groupWords.slice(),
@@ -778,13 +813,14 @@
         grammarPoints: []
       });
       if (oldArticleId) {
-        await EL.Store.deleteArticle(oldArticleId);
+        tempArticles = tempArticles.filter((a) => a.id !== oldArticleId);
       }
+      tempArticles.unshift(tempItem);
       partState.status = "done";
-      partState.articleId = saved.id;
+      partState.articleId = tempItem.id;
       partState.error = "";
       if (partIdx === 0 || !activeArticleId || activeArticleId === oldArticleId) {
-        activeArticleId = saved.id;
+        activeArticleId = tempItem.id;
         showTranslation = false;
       }
       updateBatchArticleDom();
@@ -972,6 +1008,7 @@
     };
     lastGeneratedKeys = savedKeys.slice();
     selectedArticleWords = dedup.map((d) => d.word).slice(0, 8);
+    tempArticles = [];
     activeArticleId = null;
     showTranslation = false;
     EL.Speech.stop();
@@ -2037,7 +2074,7 @@
     const tabsHtml = batch.groups
       .map((grp, idx) => {
         const ps = batch.partStatuses[idx] || { status: "pending", articleId: "", error: "" };
-        const art = ps.articleId ? articles.find((a) => a.id === ps.articleId) : null;
+        const art = ps.articleId ? findArticleById(ps.articleId) : null;
         const isCurrent = Boolean(art && art.id === activeArticleId);
         const theme = batch.themes && batch.themes[idx] ? `${EL.escapeHtml(batch.themes[idx])} · ` : "";
         let badge = "";
@@ -2108,9 +2145,10 @@
 
   function renderArticle() {
     ensureArticleWordSelection();
-    const articles = EL.Store.getState().articles || [];
-    const current = articles.find((a) => a.id === activeArticleId) || articles[0] || null;
+    const savedArticles = EL.Store.getState().articles || [];
+    const current = getActiveArticle();
     if (current && !activeArticleId) activeArticleId = current.id;
+    const currentIsSaved = current ? isArticleSaved(current.id) : false;
     const currentTargets = (current && current.targetWords) || selectedArticleWords;
     const currentMissing =
       current && Array.isArray(current.missingWords)
@@ -2125,7 +2163,7 @@
         : -1;
 
     return `
-      ${renderBatchArticleBanner(articles)}
+      ${renderBatchArticleBanner(savedArticles)}
 
       <div class="card">
         <div class="card-title">
@@ -2177,6 +2215,9 @@
                       ? `<span class="tag tag-success">覆盖 ${coveredCount}/${currentTargets.length} 词</span>`
                       : ""
                   }
+                  <button type="button" class="btn btn-sm ${currentIsSaved ? "btn-soft" : "btn-ghost"}" id="btn-toggle-save-article">
+                    ${currentIsSaved ? "已收藏" : "收藏"}
+                  </button>
                   <button type="button" class="btn btn-sm btn-soft" id="btn-read-article">
                     ${isReadingArticle ? "停止朗读" : `${ICON_SPEAKER} 朗读全文`}
                   </button>
@@ -2210,7 +2251,7 @@
               }
 
               <div class="row-between" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);">
-                <span class="hint">读完可以顺手造句巩固。</span>
+                <span class="hint">${currentIsSaved ? "已保存在「已收藏短文」。" : "当前短文默认不保存，点右上角「收藏」可留存。"}</span>
                 <button type="button" class="btn btn-primary btn-sm" id="btn-art-to-sentence">用这些词造句</button>
               </div>
             </div>`
@@ -2223,11 +2264,14 @@
       }
 
       ${
-        articles.length > 1
+        savedArticles.length > 0
           ? `<div class="card">
-              <div class="card-title"><span>已保存短文</span></div>
+              <div class="card-title">
+                <span>已收藏短文（${savedArticles.length}）</span>
+                <button type="button" class="btn btn-sm btn-ghost" id="btn-clear-saved-articles">清空全部</button>
+              </div>
               <div class="stack">
-                ${articles
+                ${savedArticles
                   .map(
                     (a) => `<div class="row-between" style="padding:6px 0;border-bottom:1px solid var(--border);">
                       <button type="button" class="btn btn-sm btn-ghost" data-select-article="${EL.escapeHtml(a.id)}">
@@ -3003,7 +3047,7 @@
             style: articleStyle
           });
           const missingWords = findMissingTargetWords(generated.content, selectedArticleWords);
-          const saved = await EL.Store.addArticle({
+          const tempItem = buildTempArticle({
             title: generated.title || "Today's Reading",
             style: articleStyle,
             targetWords: selectedArticleWords.slice(),
@@ -3012,9 +3056,10 @@
             missingWords,
             grammarPoints: []
           });
-          activeArticleId = saved.id;
+          tempArticles.unshift(tempItem);
+          activeArticleId = tempItem.id;
           showTranslation = false;
-          EL.App.toast("短文已保存", "success");
+          EL.App.toast("短文已生成（默认不保存，点「收藏」留存）", "success");
         } catch (err) {
           EL.App.toast(err.message || "短文生成失败", "danger");
         } finally {
@@ -3030,6 +3075,44 @@
       });
     });
 
+    const toggleSaveArtBtn = rootEl.querySelector("#btn-toggle-save-article");
+    if (toggleSaveArtBtn) {
+      toggleSaveArtBtn.addEventListener("click", async () => {
+        const current = getActiveArticle();
+        if (!current) return;
+        if (isArticleSaved(current.id)) {
+          if (!window.confirm("确定取消收藏这篇短文吗？")) return;
+          if (!tempArticles.some((a) => a.id === current.id)) {
+            tempArticles.unshift(current);
+          }
+          await EL.Store.deleteArticle(current.id);
+          EL.App.toast("已取消收藏", "success");
+        } else {
+          await EL.Store.addArticle(Object.assign({}, current, { updatedAt: Date.now() }));
+          EL.App.toast("已收藏短文", "success");
+        }
+        renderCurrent();
+      });
+    }
+
+    const clearSavedArtBtn = rootEl.querySelector("#btn-clear-saved-articles");
+    if (clearSavedArtBtn) {
+      clearSavedArtBtn.addEventListener("click", async () => {
+        const list = (EL.Store.getState().articles || []).slice();
+        if (!list.length) return;
+        if (!window.confirm(`确定清空全部 ${list.length} 篇已收藏短文吗？（不会删除词库里的单词）`)) return;
+        for (let i = 0; i < list.length; i += 1) {
+          await EL.Store.deleteArticle(list[i].id);
+        }
+        if (activeArticleId && !findArticleById(activeArticleId)) {
+          activeArticleId = null;
+          showTranslation = false;
+        }
+        EL.App.toast("已清空收藏短文", "success");
+        renderCurrent();
+      });
+    }
+
     const readArtBtn = rootEl.querySelector("#btn-read-article");
     if (readArtBtn) {
       readArtBtn.addEventListener("click", () => {
@@ -3039,8 +3122,7 @@
           renderCurrent();
           return;
         }
-        const articles = EL.Store.getState().articles || [];
-        const current = articles.find((a) => a.id === activeArticleId) || articles[0];
+        const current = getActiveArticle();
         if (!current) return;
         isReadingArticle = true;
         renderCurrent();
@@ -3062,8 +3144,7 @@
     const artToSentBtn = rootEl.querySelector("#btn-art-to-sentence");
     if (artToSentBtn) {
       artToSentBtn.addEventListener("click", () => {
-        const articles = EL.Store.getState().articles || [];
-        const current = articles.find((a) => a.id === activeArticleId) || articles[0];
+        const current = getActiveArticle();
         const words = (current && current.targetWords) || selectedArticleWords;
         EL.Sentence.launchWithWords(words.slice(0, 3));
       });
@@ -3081,9 +3162,10 @@
 
     rootEl.querySelectorAll("[data-delete-article]").forEach((btn) => {
       btn.addEventListener("click", async () => {
-        if (!window.confirm("确定删除这篇已缓存的短文吗？")) return;
+        if (!window.confirm("确定删除这篇已收藏的短文吗？")) return;
         const id = btn.getAttribute("data-delete-article");
         await EL.Store.deleteArticle(id);
+        tempArticles = tempArticles.filter((a) => a.id !== id);
         if (activeArticleId === id) activeArticleId = null;
         renderCurrent();
       });
