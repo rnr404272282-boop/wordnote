@@ -7,16 +7,16 @@
 
 ## 一、当前总览
 
-- **当前所处阶段**：`v1.2.1 防虚高词汇评分与估算口径对齐完成` — **已通过自动化单测与双端浏览器验收（待监督/审计窗口复审）**
-- **下一阶段目标**：`Phase 2` — 实用语法模块（`EL.Grammar`）+ 词/语法双目标造句 + 网页语音输入 + 阅读理解题（**待用户拍板启动**）
+- **当前所处阶段**：`v1.3.0 拍照识词、自动拆 1–3 篇全覆盖短文与本批闪卡完成` — **已通过 8 套自动化测试与双视口浏览器验收（待监督/审计窗口复审 / 用户填入免费视觉模型实拍联调）**
+- **下一阶段目标**：`v1.4.0 / Phase 2` — 从生成的短文抽取实用语法（`EL.Grammar`、强校验引用文章原句、`article.grammarPoints` 缓存、底栏扩展为 5 项、目标词+语法双目标造句）
 - **版本与回滚基线**：
-  - 分支 `main`，最新提交包含 `cd86ad3`（`v1.2.1` 防虚高评分与口径对齐）及本交接文档对齐提交。
-  - 最新可回滚基线标签：`v1.2.1`（历史里程碑：`baseline-phase1-audit-fix1`、`baseline-phase1-polish`、`baseline-phase1-copy`、`v1.0.3`、`v1.1.0`、`v1.2.0`）。
+  - 分支 `main`，最新提交包含 `2203277`（`v1.3.0` 功能实现与 `?v=1.3.0` 缓存破除）及本交接文档对齐提交。
+  - 最新可回滚基线标签：`v1.3.0`（历史里程碑：`baseline-phase1-audit-fix1`、`baseline-phase1-polish`、`baseline-phase1-copy`、`v1.0.3`、`v1.1.0`、`v1.2.0`、`v1.2.1`）。
   - 随时可执行以下命令回滚或比对差异：
     ```powershell
-    git log --oneline -n 12
-    git diff v1.2.0..v1.2.1 --stat
-    git checkout v1.2.1
+    git log --oneline -n 14
+    git diff v1.2.1..v1.3.0 --stat
+    git checkout v1.3.0
     ```
 
 ---
@@ -428,6 +428,52 @@
   - 设置页「关于」显示 `v1.2.1 · 2026-12-19`，`#set-cefr-seed` 显示 `A1–C2` 参考词量区间；校准为 `B2 (65)` 后看板显示「估算词汇等级 · B2 中高级 · 动态练习分 65/100」；
   - 载入 6 个示例词（5 个 `B1` + 1 个 `A2`）完成 `复习` 闪卡全对结算：显示 `估算等级 B2 · 总作答 6 次（动态练习分，非真实词汇量测评）`、`结算词数 6`、`首次正确率 100%`、`词汇分变化 +0.5`（看板更新为 `65.5/100`，未跳升 `C1`）；
   - 手机端 `390×844` 在结算页、看板与设置页均 `overflowCount: 0`（无横向溢出）。
+
+---
+
+## 十三、阶段交接记录：v1.3.0 拍照识词与 2–3 篇全覆盖短文重构（2026-12-22 · 模型：Gemini 4 Helium）
+
+### [规则 3 · 范围锁定]
+- **本次允许修改的文件白名单**：
+  - `DESIGN_AND_TECH_SPEC.md`、`index.html`、`css/style.css`、`js/store.js`、`js/llm.js`、`js/modules/vocab.js`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md`
+- **实际修改文件（均在白名单内）**：
+  - 实现提交 `2203277`：`index.html`、`css/style.css`、`js/store.js`、`js/llm.js`、`js/modules/vocab.js`、`js/app.js`
+  - 留档提交：`DESIGN_AND_TECH_SPEC.md`、`CHANGELOG.md`、`HANDOFF.md`
+- **未触碰文件**：`AGENTS.md`、`manifest.json`、`js/adaptive.js`、`js/speech.js`、`js/modules/sentence.js`、`sync-worker/*`；`EL.Store`、`EL.Adaptive`、`EL.Speech`、`EL.Vocab`、`EL.Sentence`、`EL.App` 顶层导出键名 1:1 冻结（`EL.LLM` 按契约登记新增 `VISION_PRESETS`、`extractWordsFromImage`、`enrichWords`）。
+
+### [规则 5 · 交接状态与基线]
+- **可回滚基线**：分支 `main`，标签 `v1.3.0`（实现提交 `2203277`）。
+- **已完成项**：
+  1. 按规则 2 先更新 `DESIGN_AND_TECH_SPEC.md` 至 `v1.3.0`（向后兼容新增 `settings.visionBaseUrl/visionApiKey/visionModel`、`words[].source/batchId`、缺省 `cefr: ""`、`articles[].sourceBatchId/partIndex/partTotal/missingWords/grammarPoints` 及错误码 `VISION_UNSUPPORTED`）；
+  2. 移除旧「AI 按水平生成新词」UI 主入口（决策 `1B`），实现「拍照识词 / 相册选图 / 拖拽 / 粘贴截图 / 贴词录入」+ 客户端 Canvas 压缩（原图仅存内存、不落盘不上云）；
+  3. 实现识别确认清单（勾选、改拼写/释义、删除、重复词标注、手动补词、实时计算拆篇数量）；
+  4. 实现 `1–6 → 1 篇`、`7–12 → 2 篇`、`13–36 → 3 篇` 均衡全覆盖短文流水线生成（`buildInflectionBranches` 实检漏词并显式提示重试），同步后台按 `<=10` 词调用 `enrichWords` 补全音标/搭配/例句/助记/`cefr`，读完一键进入 **`去闪卡背本批词`**（复用 `v1.2.0` 回炉、`v1.2.1` 防虚高结算及 `wordnote_active_session_v1` 恢复键）；
+  5. 在设置页新增可选「识图模型」区块与 4 个预设（`智谱 GLM-4V-Flash 免费`、`OpenRouter Free 免费`、`Gemini Flash 免费层`、`DeepSeek Flash 现有 Key`），跨域留空 `visionApiKey` 严禁泄露主 Key；`exportJSON(false)` 同步脱敏 `apiKey` 与 `visionApiKey`；
+  6. `index.html` 静态资源统一加 `?v=1.3.0` 破除手机缓存；`APP_VERSION` 升至 `v1.3.0`。
+- **未完成项 / 下阶段**：`v1.4.0 / Phase 2`（从短文抽取实用语法、`EL.Grammar`、底栏 5 项、语法联动造句）待用户决定模型后启动。
+- **已知风险 / 待人工确认**：
+  1. 真实拍照识图效果（智谱 `glm-4v-flash` / `openrouter/free` / `gemini` / `deepseek-flash` 手写体与书页识别准确度、CORS 与并发限速）待用户选定并填入视觉模型 Key 后用真机手机实拍联调；
+  2. 顺手修复了 `verify_sync.js` 原硬编码日期 `"2026-12-19"` 跨日后失效的问题（改用 `EL.todayStr()`）以及 `parsePastedWordText` 不支持带数字词条（如 `term2 释义2`）的正则细节。
+
+### [规则 7 · 验收留证]
+- **静态语法与表情扫描**：
+  - `node --check` 全部 7 个前端 JS 文件 → `NODE_CHECK_ALL_7_PASSED`；
+  - `js/store.js`、`js/llm.js`、`js/modules/vocab.js`、`js/app.js` 表情符号扫描 → 全部 `NO_EMOJI`。
+- **自动化测试（8 套全通过，退出码 `0`）**：
+  - `verify_photo_vocab.js` → `ALL_PHOTO_VOCAB_ASSERTIONS_PASSED`（覆盖缺省 `cefr: ""`、识图配置复用与防跨域漏 Key、`image_url` 请求体、`VISION_UNSUPPORTED`、空结果显式报错、`>40` 词截断、`exportJSON(false)` 双 Key 脱敏、`overwrite` 保留双 Key、`mergeStates` LWW、14 词均衡拆 3 篇 `5+5+4` 全覆盖 + `missingWords` 实检 + 后台 `enrichWords` + 无原图落盘/上会话）；
+  - `verify_flashcard.js` → `ALL_FLASHCARD_ASSERTIONS_PASSED`（已对齐贴词批次闪卡路径与 `APP_VERSION = "v1.3.0"`）；
+  - `verify_anti_inflation.js` → `ALL_ANTI_INFLATION_ASSERTIONS_PASSED`（第 2 项改由 `review` 30 个 `B1` 到期词测试单轮封顶 `+2.5 → 30.5`）；
+  - `verify_sync.js` → `ALL_SYNC_ASSERTIONS_PASSED`（改用 `EL.todayStr()`）；
+  - `verify_worker.mjs` → `ALL_WORKER_ASSERTIONS_PASSED`；
+  - `verify_blockers.js` → `ALL_BLOCKER_REGRESSION_ASSERTIONS_PASSED`（`zed` 现保留 `cefr: ""`，严格断言 `newScore === 28.2`）；
+  - `verify_unit.js` → `ALL_UNIT_ASSERTIONS_PASSED`；
+  - `verify_contracts.js` → `CONTRACT_AND_SPEC_CROSSCHECK_PASSED`（同步登记 `EL.LLM` 新增 3 导出）。
+- **双视口浏览器实测（`1280×800` + `390×844`，`http://127.0.0.1:8765/index.html`）**：
+  - 全程 **0 console error / 0 page error**；
+  - 看板 Step 1 显示 `拍照识词，拆篇读短文再闪卡`；设置页「关于」显示 `v1.3.0 · 2026-12-22`，4 个识图预设、显隐保留未保存值及「清空并复用主接口」全部正常；
+  - `学新词` 确认旧 AI 出词入口已彻底移除，新入口按钮齐备；贴入 14 词解析后显示 `14 / 14 · 拆成 3 篇` → 取消 2 项变 `12 / 14 · 拆成 2 篇` → 手动补 1 词变 `13 / 15 · 拆成 3 篇`；
+  - 手机端 `390×844` 在确认清单、`学新词` 入口与设置页均 `0` 溢出。
+
 
 
 

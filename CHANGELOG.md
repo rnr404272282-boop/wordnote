@@ -9,7 +9,8 @@
 
 | 版本 | 日期 | Git 标签 | 关联提交 | Schema | 核心主题 |
 | :--- | :--- | :--- | :--- | :---: | :--- |
-| **v1.2.1** | 2026-12-19 | `v1.2.1` | `cd86ad3` + 留档提交 | `v1` | 防虚高词汇评分规则（收敛连对、词级难度加权、高段阻尼、单轮封顶）与估算等级口径对齐 |
+| **v1.3.0** | 2026-12-22 | `v1.3.0` | `2203277` + 留档提交 | `v1` | 拍照识词重构（Canvas 压缩不存原图、4 个免费/现成视觉预设、确认清单、自动拆 1–3 篇全覆盖短文 + 漏词校验、本批闪卡与 `?v=1.3.0` 破缓存） |
+| **v1.2.1** | 2026-12-19 | `v1.2.1` | `cd86ad3`, `9892f60` | `v1` | 防虚高词汇评分规则（收敛连对、词级难度加权、高段阻尼、单轮封顶）与估算等级口径对齐 |
 | **v1.2.0** | 2026-12-19 | `v1.2.0` | `f94c713`, `3dbcc2e`, `d94ac0a` | `v1` | 统一闪卡式「学新词」与「复习」重设计（一键 30 词分批生成、错词回炉、提前结算与本机进度恢复） |
 | **v1.1.0** | 2026-12-19 | `v1.1.0` | `ff00e42`, `9342049` | `v1` | 坚果云 WebDAV 跨端全量同步（Cloudflare Worker 代理 + `mergeStates` + 30 天软删除） |
 | **v1.0.3** | 2026-12-19 | `v1.0.3` | `efc6ca4`, `4f6a76e` | `v1` | 设置页新增「关于」卡片，对齐应用版本、Schema 与本地数据统计 |
@@ -20,10 +21,10 @@
 **常用版本比对与回滚命令**：
 ```powershell
 # 查看各里程碑差异摘要
-git diff baseline-phase1-audit-fix1..v1.2.1 --stat
+git diff baseline-phase1-audit-fix1..v1.3.0 --stat
 
 # 切换到指定历史基线查看或回滚
-git checkout v1.2.1
+git checkout v1.3.0
 ```
 
 ---
@@ -32,6 +33,24 @@ git checkout v1.2.1
 
 - **Phase 2**：实用语法模块（`EL.Grammar`）、词+语法双目标造句联动、网页原生 `SpeechRecognition` 语音输入、短文阅读理解题。
 - **Phase 3**：基于 GitHub Gist 的免费跨端云同步（替换 `EL.Store.SyncAdapter` 占位）、Service Worker 离线缓存完善、成长趋势可视化。
+
+---
+
+## [v1.3.0] - 2026-12-22 · `v1.3.0`
+
+> **定位**：按用户确认方案重构背单词主流程为「拍照识词 / 贴词录入 → 确认词单 → 自动拆 1–3 篇全覆盖短文 → 本批闪卡」，彻底移除旧「AI 按水平自由出词」主入口，并为 `v1.4.0` 文章抽语法预留 `articles[].grammarPoints`；保持 `schemaVersion: 1` 向后兼容。  
+> **关联提交**：`2203277`（功能实现与 `?v=1.3.0` 缓存破除）、本版本文档留档提交
+
+### 新增与重构
+- **拍照识词与贴词录入**（`js/modules/vocab.js`、`css/style.css`）：支持手机直唤后置相机（`capture="environment"`）、相册选图、桌面端拖入图片与 `Ctrl+V` 粘贴截图，并提供「全部生词 / 仅圈出或划线词」双模式；无视觉 Key 时可通过 **`贴词录入`** 粘贴手机系统识图文字或带释义词表（已支持含数字词条）。
+- **前端 Canvas 压缩与隐私边界**：原图最长边压缩至 `<=1440px`（超 800KB 降质至 `1120px/0.65`）仅在内存发送，**绝不落盘、绝不写入 `exportJSON` / `wordnote_active_session_v1` / 云同步**。
+- **识别确认清单**：支持缩略图预览（仅内存）、勾选、改拼写/释义、删除杂词、标注词库已有重复词、手动补词与实时显示预计拆分篇数。
+- **自动拆 1–3 篇全覆盖短文 + 后台详情补全**（`js/modules/vocab.js`、`js/llm.js`）：`1–6` 词 → `1` 篇、`7–12` 词 → `2` 篇、`13–36` 词 → `3` 篇，前台逐篇流水线出文并切换不同题材；每篇用 `buildInflectionBranches` 实检覆盖率，漏词显式标记并支持 **`重试本篇`**；同时后台按 `<=10` 词调用 `EL.LLM.enrichWords` 补全音标/搭配/例句/助记/`cefr`，读完一键点击 **`去闪卡背本批词`**。
+- **可选独立识图模型与防串号安全**（`js/llm.js`、`js/store.js`、`js/app.js`）：内置 `智谱 GLM-4V-Flash（免费）`、`OpenRouter Free（免费）`、`Gemini Flash（免费层）`、`DeepSeek Flash（现有 Key）` 4 个预设，留空复用主接口；不同域名留空 `visionApiKey` 时严禁泄露主 `apiKey`（直接抛 `CONFIG_MISSING`）；纯文本模型返回图片不支持错误时抛 `VISION_UNSUPPORTED`；`exportJSON(false)` 同步脱敏 `apiKey` 与 `visionApiKey`。
+- **缺省 `cefr` 与缓存破除**（`js/store.js`、`index.html`）：`normalizeWordRecord` 将缺省 `cefr` 保留 `""`（配合 `v1.2.1` 保守系数 `0.5`）；`index.html` 全量静态资源追加 `?v=1.3.0`。
+
+### 涉及文件
+- `DESIGN_AND_TECH_SPEC.md`、`index.html`、`css/style.css`、`js/store.js`、`js/llm.js`、`js/modules/vocab.js`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md`
 
 ---
 

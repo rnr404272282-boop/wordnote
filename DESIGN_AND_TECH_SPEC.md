@@ -1,6 +1,6 @@
 # WordNote · 设计方案与技术规范（Single Source of Truth）
 
-> **规范版本**：`v1.2.1`（对应 `schemaVersion: 1`，已实现并验收防虚高自适应评分规则）  
+> **规范版本**：`v1.3.0`（对应 `schemaVersion: 1`，新增拍照识词、可选独立识图接口、2–3 篇全覆盖短文与批次闪卡；预留 `v1.4.0` 短文抽语法字段）  
 > **生效日期**：2026-12-19  
 > **配套文件**：[AGENTS.md](./AGENTS.md)（常驻规则与双窗口协作规范） · [HANDOFF.md](./HANDOFF.md)（阶段状态、基线与交接尾注） · [CHANGELOG.md](./CHANGELOG.md)（版本更新记录）
 
@@ -120,6 +120,9 @@ d:\App\english study\
     "apiBaseUrl": "https://api.openai.com/v1",
     "apiKey": "",
     "model": "gpt-4o-mini",
+    "visionBaseUrl": "",
+    "visionApiKey": "",
+    "visionModel": "",
     "accent": "en-US",
     "speechRate": 1.0,
     "dailyNewGoal": 30,
@@ -167,8 +170,10 @@ d:\App\english study\
       "example": "English example sentence.",
       "exampleZh": "中文例句翻译",
       "tip": "助记提示",
-      "cefr": "B1",
+      "cefr": "",
       "topic": "职场沟通",
+      "source": "ai",
+      "batchId": "",
       "status": "learning",
       "learnedDate": "YYYY-MM-DD",
       "srs": { "reps": 0, "interval": 0, "ease": 2.5, "nextReviewAt": 1700000000000 },
@@ -184,6 +189,11 @@ d:\App\english study\
       "targetWords": ["word1", "word2"],
       "content": "English body...",
       "translation": "中文译文...",
+      "sourceBatchId": "",
+      "partIndex": 1,
+      "partTotal": 1,
+      "missingWords": [],
+      "grammarPoints": [],
       "date": "YYYY-MM-DD",
       "createdAt": 1700000000000,
       "updatedAt": 1700000000000
@@ -218,6 +228,7 @@ d:\App\english study\
 - **v1.1.0 向后兼容新增字段**：`settings.updatedAt`（默认 `0`）、`settings.sync.provider`（新增枚举值 `"webdav-proxy"`，与原 `"none"` 并存）、`settings.sync.workerUrl`、`settings.sync.syncToken`、`profile.scoresUpdatedAt`（默认 `0`）、`profile.streakUpdatedAt`（默认 `0`）、`tombstones`（默认五个空对象 `{}`）。所有旧版 `v1.0.x` 备份经 `normalizeState()` 自动补齐默认值，无需升级 `schemaVersion`。
 - `tombstones` 软删除标记保留 **30 天**（`30 * 24 * 60 * 60 * 1000` ms），到期在 `normalizeState()` / 合并时自动清理；若某条目在删除时间之后被重新添加（`item.updatedAt > deletedAt`），则清除对应 tombstone 并保留新条目。
 - **v1.2.0 向后兼容说明**：`settings.dailyNewGoal` 默认值调整为 `30`、合法范围放宽至 `[5, 60]`；未结算的闪卡进度独立保存于 `wordnote_active_session_v1`，结算完成后自动清除。
+- **v1.3.0 向后兼容说明**：`settings` 新增可选同步字段 `visionBaseUrl` / `visionApiKey` / `visionModel`（均默认 `""`，留空复用主接口；`exportJSON(false)` 同步清空 `apiKey` 与 `visionApiKey`）；`words[k]` 新增 `source`（`"ai" | "photo" | "manual"`，默认 `"ai"`）与 `batchId`（默认 `""`），缺省 `cefr` 保留 `""`（配合 `v1.2.1` 保守系数 `0.5`）；`articles[]` 新增 `sourceBatchId`、`partIndex`、`partTotal`、`missingWords: []` 与预留 `grammarPoints: []`（供 `v1.4.0` 抽取语法缓存）。原图仅在内存 `Canvas` 压缩发送，**绝不写入** `Schema v1`、`wordnote_active_session_v1` 或云同步载荷。
 - Phase 2 新增字段（如 `grammarProgress`）必须通过 `normalizeState()` 向后兼容缺省初始化，不得修改或删除以上任何既有键名。
 
 ### 4.3 模块公开 API 签名契约
@@ -228,7 +239,7 @@ d:\App\english study\
 | **`EL.Store`** | `init()` · `getState()` · `save()` · `updateSettings(partial)` · `upsertWord(wordObj, opts)` · `getWord(key)` · `deleteWord(key)` · `getAllWords()` · `getTodayWords()` · `getDueWords()` · `getWeakWords(limit)` · `addArticle(article)` · `deleteArticle(id)` · `addSentenceLog(log)` · `recordStudyActivity(shouldSave)` · `exportJSON(includeApiKey)` · `importJSON(rawStr, mode)` · `clearAll()` · `loadSampleData()` · `SyncAdapter: { provider, isConfigured(), push(payload), pull(), syncNow(opts), schedulePush(), testConnection(overrideSync), getStatus() }` *(v1.1.0 提案扩展 `SyncAdapter` 内部方法，`EL.Store` 顶层方法名零变更)* |
 | **`EL.Adaptive`** | `scoreToCEFR(score)` · `cefrToSeedScore(level)` · `recordVocabResult(wordKey, outcome, opts)` · `recordSentenceResult(feedback, targetWords)` · `addWeakTag(key, label, example, skipSave)` · `removeWeakTag(key)` · `addMemoryNote(note, skipSave)` · `removeMemoryNote(index)` · `getTopWeakTags(limit)` · `computeSpellingDiff(typed, expected)` · `buildLearnerContext(opts)` |
 | **`EL.Speech`** | `stop()` · `isSpeaking()` · `speakWord(word, accentOverride, onEnd)` · `speakText(text, accentOverride, onEnd)` · `getVoiceDiagnostics()` |
-| **`EL.LLM`** | `API_PRESETS` · `resolveEndpoint(baseUrl)` · `extractJSON(rawText)` · `chatJSON({ systemPrompt, userPrompt, temperature, maxTokens, overrideConfig })` · `testConnection(overrideConfig)` · `generateWords({ topic, count, extraExcludeWords })` · `generateContextQuiz({ wordObj })` · `generateArticle({ targetWords, style })` · `generateScenario({ targetWords, mode })` · `evaluateSentence({ userInput, targetWords, scenario, mode })` |
+| **`EL.LLM`** | `API_PRESETS` · `VISION_PRESETS` · `resolveEndpoint(baseUrl)` · `extractJSON(rawText)` · `chatJSON({ systemPrompt, userPrompt, temperature, maxTokens, overrideConfig })` · `testConnection(overrideConfig)` · `generateWords({ topic, count, extraExcludeWords })` · `extractWordsFromImage({ imageDataUrl, scanMode, existingWords })` · `enrichWords({ words })` · `generateContextQuiz({ wordObj })` · `generateArticle({ targetWords, style, partIndex, partTotal, avoidTopicHint })` · `generateScenario({ targetWords, mode })` · `evaluateSentence({ userInput, targetWords, scenario, mode })` |
 | **`EL.Vocab`** | `render(container, initialSubTab)` · `openSubTab(tab)` · `onLeave()` |
 | **`EL.Sentence`** | `render(container)` · `launchWithWords(wordKeys)` |
 | **`EL.App`** | `navigate(view)` · `updateChrome()` · `toast(message, type)` · `openModal(html)` · `closeModal()` |
@@ -284,9 +295,13 @@ d:\App\english study\
 4. `generateScenario` -> `{ title, promptZh, partnerLine, hintZh }`
 5. `evaluateSentence` -> `{ score, clarity, naturalness, usedTargetWords, corrections: [{ original, fixed, reason, tag, tagLabel }], tiers: { minimal, casual, polished }, nativeTip, memoryNote }`
 
+6. `extractWordsFromImage` -> `{ words: [{ word, pos, meaning }], truncated }`
+7. `enrichWords` -> `{ words: [{ word, ukIpa, usIpa, pos, meaning, collocations, example, exampleZh, tip, cefr }] }`
+
 **错误分类契约**：
 - 缺非本地 API Key 抛出带 `err.code = "CONFIG_MISSING"` 的错误；
 - 浏览器网络/CORS 拦截抛出带 `err.code = "CORS_OR_NETWORK"` 的错误；
+- 当前模型不支持图片输入（HTTP `400/415/422` 且响应涉及视觉/图片/多模态限制）抛出带 `err.code = "VISION_UNSUPPORTED"` 的错误；
 - HTTP `401/403`、`404`、`429` 必须抛出清晰可读的中文错误提示，**严禁静默吞错或返回假数据**。
 
 ### 4.5 DOM 挂载点、路由枚举与样式契约
@@ -368,3 +383,4 @@ d:\App\english study\
 | `v1.1.0` | 2026-12-19 | Gemini 4 Helium | 新增坚果云 WebDAV + Cloudflare Worker 代理全量同步方案（含 `apiKey` 上云、成绩与设置时间戳 LWW、`tombstones` 30 天软删除、统一 `mergeStates` 修复手动 JSON 导入漏同步成绩与设置） | `DESIGN_AND_TECH_SPEC.md`、`js/store.js`、`js/adaptive.js`、`js/app.js`、`sync-worker/worker.js`、`sync-worker/DEPLOY.md`、`CHANGELOG.md`、`HANDOFF.md` | 已实现并验收（`ff00e42`） |
 | `v1.2.0` | 2026-12-19 | Gemini 4 Helium | 统一闪卡式「学新词」与「复习」重设计（移除主题选择、单按钮一键开始、默认 30 词分批流水线生成、错词回炉答对 1 次出池、支持提前结算与结束后统一结算成绩画像；`dailyNewGoal` 范围 `[5,60]`、`generateWords` 支持 `extraExcludeWords`、新增本机恢复键 `wordnote_active_session_v1`） | `DESIGN_AND_TECH_SPEC.md`、`js/store.js`、`js/llm.js`、`js/modules/vocab.js`、`css/style.css`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md` | 已实现并验收 |
 | `v1.2.1` | 2026-12-19 | Gemini 4 Helium | 防虚高词汇评分规则落地：修复 `v1.2.0` 实测 9 次作答即从 `B2` 跳升 `C1` 的问题。引入收敛基础分、词级难度权重 `diffMult`、高段阻尼 `bandDamp`、自由复习/已掌握词降权及 `settleSession()` 单轮净变化封顶，并明确估算等级与真实词汇量的口径及校准参考；零 `Schema v1` 与公开导出签名变更 | `js/adaptive.js`、`js/modules/vocab.js`、`js/app.js`、`DESIGN_AND_TECH_SPEC.md`、`CHANGELOG.md`、`HANDOFF.md` | 已实现并验收（`cd86ad3`） |
+| `v1.3.0` | 2026-12-22 | Gemini 4 Helium | 拍照识词与拍词成文重构：移除旧 AI 自由出词主入口，新增拍照/选图/粘贴截图/贴词录入、前端 Canvas 压缩（不存原图）、识别确认清单、按词量自动拆 1–3 篇全覆盖短文（含词形覆盖校验与后台 `enrichWords` 补全）及本批闪卡流；新增可选独立识图配置与 4 个免费/现成预设、`index.html` 加 `?v=1.3.0` 破缓存，预留 `articles[].grammarPoints` 供 `v1.4.0` 抽取语法 | `DESIGN_AND_TECH_SPEC.md`、`index.html`、`css/style.css`、`js/store.js`、`js/llm.js`、`js/modules/vocab.js`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md` | 已实现并验收（`2203277`） |
