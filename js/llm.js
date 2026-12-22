@@ -544,29 +544,128 @@
       return res;
     },
 
-    async generateArticle({ targetWords, style, partIndex, partTotal, avoidTopicHint }) {
+    async planArticleGroups({ words }) {
+      const list = Array.isArray(words) ? words : [];
+      const allowedMap = new Map();
+      const ordered = [];
+      list.forEach((item) => {
+        const w = typeof item === "string" ? item.trim() : (item && typeof item.word === "string" ? item.word.trim() : "");
+        const meaning = item && typeof item === "object" && typeof item.meaning === "string" ? item.meaning.trim() : "";
+        if (!w) return;
+        const k = w.toLowerCase();
+        if (allowedMap.has(k)) return;
+        allowedMap.set(k, w);
+        ordered.push({ word: w, meaning });
+      });
+      if (!ordered.length) {
+        throw new Error("缺少需要分篇的单词列表");
+      }
+      if (ordered.length <= 2) {
+        return {
+          groups: [{ themeZh: "核心表达", words: ordered.map((x) => x.word) }],
+          uncoveredAttached: 0
+        };
+      }
+
+      const systemPrompt = [
+        "You group English vocabulary words into 1 to 3 natural mini-story scenes for a Chinese learner.",
+        "Return ONLY valid JSON matching this schema:",
+        '{"groups":[{"themeZh":"简短中文主题(<=10字)","words":["exact word from input"]}]}',
+        "Rules:",
+        "- If all words fit naturally together into ONE short realistic everyday story or note, return exactly 1 group.",
+        "- If the words span clearly unrelated domains, split them into 2 or 3 thematic groups (sizes do not need to be equal).",
+        "- Every input word MUST be placed into exactly one group. Do NOT invent new words or drop any input word.",
+        "- Maximum 3 groups."
+      ].join("\n");
+
+      const userPrompt = [
+        `Input words (${ordered.length} total):`,
+        ...ordered.map((x) => (x.meaning ? `- ${x.word} (${x.meaning})` : `- ${x.word}`))
+      ].join("\n");
+
+      const maxTokens = Math.min(1200, Math.max(400, ordered.length * 40));
+      const res = await chatJSON({ systemPrompt, userPrompt, temperature: 0.3, maxTokens });
+      if (!res || !Array.isArray(res.groups) || !res.groups.length) {
+        throw new Error("AI 未返回有效的分篇方案");
+      }
+
+      const used = new Set();
+      const cleaned = [];
+      for (let i = 0; i < res.groups.length; i += 1) {
+        const g = res.groups[i];
+        if (!g || !Array.isArray(g.words)) continue;
+        const gWords = [];
+        for (let j = 0; j < g.words.length; j += 1) {
+          const rawW = typeof g.words[j] === "string" ? g.words[j].trim().toLowerCase() : "";
+          const canonical = allowedMap.get(rawW);
+          if (!canonical || used.has(rawW)) continue;
+          used.add(rawW);
+          gWords.push(canonical);
+        }
+        if (gWords.length) {
+          cleaned.push({
+            themeZh: typeof g.themeZh === "string" && g.themeZh.trim() ? g.themeZh.trim().slice(0, 16) : `主题 ${cleaned.length + 1}`,
+            words: gWords
+          });
+        }
+      }
+
+      if (!cleaned.length) {
+        throw new Error("AI 分组结果未匹配到有效单词，请重试");
+      }
+
+      // Collapse overflow groups beyond 3 into the 3rd group
+      while (cleaned.length > 3) {
+        const extra = cleaned.pop();
+        cleaned[2].words.push(...extra.words);
+      }
+
+      // Ensure 100% coverage without silently dropping any input word
+      const missing = [];
+      ordered.forEach((x) => {
+        if (!used.has(x.word.toLowerCase())) missing.push(x.word);
+      });
+      if (missing.length) {
+        let targetIdx = 0;
+        for (let i = 1; i < cleaned.length; i += 1) {
+          if (cleaned[i].words.length < cleaned[targetIdx].words.length) targetIdx = i;
+        }
+        cleaned[targetIdx].words.push(...missing);
+      }
+
+      return {
+        groups: cleaned,
+        uncoveredAttached: missing.length
+      };
+    },
+
+    async generateArticle({ targetWords, style, partIndex, partTotal, avoidTopicHint, themeZh }) {
       const learnerCtx = EL.Adaptive.buildLearnerContext();
-      const wordsStr = (targetWords || []).join(", ");
+      const targetList = targetWords || [];
+      const wordsStr = targetList.join(", ");
       const cleanStyle = String(style || "日常故事").trim();
       const pTotal = Number(partTotal) > 1 ? Math.round(Number(partTotal)) : 1;
       const pIdx = Number(partIndex) >= 1 ? Math.round(Number(partIndex)) : 1;
 
       const systemPrompt = [
-        "You write concise, natural short English passages using ALL target words naturally.",
+        "You write ultra-concise, natural English mini-passages using ALL target words naturally.",
         "Return ONLY valid JSON:",
-        '{"title":"Short Natural English Title","content":"130-220 word natural English passage using every target word in context (inflections allowed).","translation":"自然流畅的中文翻译"}'
+        '{"title":"Short Natural English Title","content":"The shortest natural English passage possible (no minimum word count) using every target word in context (inflections allowed).","translation":"自然流畅的中文翻译"}'
       ].join("\n");
 
       const userPromptLines = [
         learnerCtx,
         `Style: ${cleanStyle}`,
+        themeZh ? `Suggested scene/theme: ${String(themeZh).trim()}` : "",
         pTotal > 1 ? `Series position: Passage ${pIdx} of ${pTotal}. Use a distinct everyday setting/topic.` : "",
         avoidTopicHint ? `Avoid repeating previous passage topics/titles: ${String(avoidTopicHint).trim()}` : "",
         `MANDATORY: Every single one of these target words MUST appear naturally in the English content (inflections allowed): ${wordsStr}`,
+        "Length rule: Keep it as SHORT and crisp as possible. There is NO minimum word count — use only as many natural sentences as needed to fit all target words smoothly, with zero filler.",
         "Avoid generic AI clichés such as 'in today's fast-paced world', 'delve into', 'a testament to', or overly dramatic openings. Write like a real short note, email, or everyday story."
       ].filter(Boolean);
 
-      const res = await chatJSON({ systemPrompt, userPrompt: userPromptLines.join("\n"), temperature: 0.72, maxTokens: 1500 });
+      const maxTokens = Math.min(1500, Math.max(700, targetList.length * 100));
+      const res = await chatJSON({ systemPrompt, userPrompt: userPromptLines.join("\n"), temperature: 0.72, maxTokens });
       if (!res || typeof res.content !== "string" || !res.content.trim()) {
         throw new Error("模型未能生成短文内容");
       }

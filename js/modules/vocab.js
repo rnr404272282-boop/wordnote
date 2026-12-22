@@ -759,7 +759,8 @@
         style: batch.style || articleStyle,
         partIndex: partIdx + 1,
         partTotal: batch.groups.length,
-        avoidTopicHint: prevTitles.join("; ")
+        avoidTopicHint: prevTitles.join("; "),
+        themeZh: (batch.themes && batch.themes[partIdx]) || ""
       });
       if (runId !== batchRunId || activeBatch !== batch) return;
       const missingWords = findMissingTargetWords(generated.content, groupWords);
@@ -863,6 +864,38 @@
     renderCurrent();
   }
 
+  function applyBatchPlan(batch, groups, themes, uncoveredAttached, isManualSplit, runId) {
+    batch.groups = groups;
+    batch.themes = themes;
+    batch.uncoveredAttached = uncoveredAttached || 0;
+    batch.manualSplit = Boolean(isManualSplit);
+    batch.planning = false;
+    batch.planError = "";
+    batch.partStatuses = groups.map(() => ({ status: "pending", articleId: "", error: "" }));
+    selectedArticleWords = (groups[0] || []).slice();
+    updateBatchArticleDom();
+    runBatchArticles(batch, runId);
+  }
+
+  async function runBatchPlan(batch, runId) {
+    if (!batch) return;
+    batch.planning = true;
+    batch.planError = "";
+    updateBatchArticleDom();
+    try {
+      const planRes = await EL.LLM.planArticleGroups({ words: batch.wordInputs });
+      if (runId !== batchRunId || activeBatch !== batch) return;
+      const groups = planRes.groups.map((g) => g.words);
+      const themes = planRes.groups.map((g) => g.themeZh || "");
+      applyBatchPlan(batch, groups, themes, planRes.uncoveredAttached || 0, false, runId);
+    } catch (err) {
+      if (runId !== batchRunId || activeBatch !== batch) return;
+      batch.planning = false;
+      batch.planError = (err && err.message) || "AI 分篇失败";
+      updateBatchArticleDom();
+    }
+  }
+
   async function confirmScanAndGenerateArticles() {
     const checked = scanItems
       .filter((item) => item.checked && String(item.word || "").trim().length > 0)
@@ -891,7 +924,6 @@
 
     const batchId = "batch_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
     const savedKeys = [];
-    const savedWords = [];
     for (let i = 0; i < dedup.length; i += 1) {
       const item = dedup[i];
       const existing = EL.Store.getWord(item.word);
@@ -908,10 +940,7 @@
         },
         { deferSave: true }
       );
-      if (rec) {
-        savedKeys.push(rec.key);
-        savedWords.push(rec.word);
-      }
+      if (rec) savedKeys.push(rec.key);
     }
     await EL.Store.save();
 
@@ -923,21 +952,26 @@
     pasteRawText = "";
     scanStep = "entry";
 
-    const groups = splitWordsIntoArticleGroups(savedWords);
     const runId = ++batchRunId;
     activeBatch = {
       batchId,
       source: scanSource,
       wordKeys: savedKeys,
-      groups,
+      wordInputs: dedup.map((d) => ({ word: d.word, meaning: d.meaning })),
+      groups: [],
+      themes: [],
+      uncoveredAttached: 0,
+      manualSplit: false,
+      planning: true,
+      planError: "",
       style: articleStyle,
-      partStatuses: groups.map(() => ({ status: "pending", articleId: "", error: "" })),
+      partStatuses: [],
       enriching: false,
       enrichDone: false,
       enrichError: ""
     };
     lastGeneratedKeys = savedKeys.slice();
-    selectedArticleWords = (groups[0] || []).slice();
+    selectedArticleWords = dedup.map((d) => d.word).slice(0, 8);
     activeArticleId = null;
     showTranslation = false;
     EL.Speech.stop();
@@ -946,8 +980,8 @@
     activeSubTab = "article";
     renderCurrent();
 
-    // Run article generation pipeline & background card enrichment concurrently
-    runBatchArticles(activeBatch, runId);
+    // Run semantic grouping (then article generation) & background card enrichment concurrently
+    runBatchPlan(activeBatch, runId);
     runBatchEnrich(activeBatch, runId);
   }
 
@@ -1480,7 +1514,6 @@
     if (scanStep === "confirm") {
       const checkedCount = scanItems.filter((it) => it.checked && String(it.word || "").trim()).length;
       const dupCount = scanItems.filter((it) => it.inWordbook).length;
-      const plannedArticles = checkedCount <= 0 ? 0 : checkedCount <= 6 ? 1 : checkedCount <= 12 ? 2 : 3;
 
       return `
         <div class="card photo-card">
@@ -1504,8 +1537,8 @@
                 ${
                   checkedCount > PHOTO_MAX_WORDS
                     ? `已选超过 ${PHOTO_MAX_WORDS} 词，请取消部分勾选再生成短文。`
-                    : plannedArticles > 0
-                      ? `确认后自动拆成 <strong>${plannedArticles}</strong> 篇短文全覆盖，并可接着闪卡背本批词。`
+                    : checkedCount > 0
+                      ? "确认后由 AI 按词义自动判断写 1 篇还是拆 2–3 篇，每篇越短越自然。"
                       : "请至少勾选 1 个单词。"
                 }
               </div>
@@ -1543,7 +1576,7 @@
 
           <div class="scan-confirm-footer">
             <button type="button" class="btn btn-primary fc-start-btn" id="btn-scan-confirm" ${checkedCount === 0 || checkedCount > PHOTO_MAX_WORDS ? "disabled" : ""}>
-              确认并生成短文（拆 ${plannedArticles} 篇）
+              确认并由 AI 分篇成文
             </button>
           </div>
         </div>
@@ -1958,22 +1991,61 @@
   }
 
   function renderBatchArticleBanner(articles) {
-    if (!activeBatch || !activeBatch.groups.length) return "";
+    if (!activeBatch) return "";
     const batch = activeBatch;
     const totalWords = batch.wordKeys.length;
     const srcLabel = batch.source === "photo" ? "拍照批次" : "贴词批次";
+
+    if (batch.planning) {
+      return `
+        <div class="card batch-article-card">
+          <div class="row-between">
+            <div class="row">
+              <span class="spinner"></span>
+              <span><strong>${srcLabel} · 共 ${totalWords} 词</strong> · AI 正在按词义判断写 1 篇还是拆 2–3 篇...</span>
+            </div>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-batch-to-flashcard" ${totalWords ? "" : "disabled"}>
+              去闪卡背本批词 (${totalWords})
+            </button>
+          </div>
+        </div>
+      `;
+    }
+
+    if (batch.planError) {
+      return `
+        <div class="card batch-article-card">
+          <div class="row-between" style="margin-bottom:8px;">
+            <strong>${srcLabel} · 共 ${totalWords} 词</strong>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-batch-to-flashcard" ${totalWords ? "" : "disabled"}>
+              去闪卡背本批词 (${totalWords})
+            </button>
+          </div>
+          <div class="coverage-warn">
+            <span>AI 分篇失败：${EL.escapeHtml(batch.planError)}</span>
+            <div class="row">
+              <button type="button" class="btn btn-sm btn-soft" id="btn-retry-plan-groups">重试 AI 分篇</button>
+              <button type="button" class="btn btn-sm btn-ghost" id="btn-manual-even-split">改按词数均分</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    if (!batch.groups.length) return "";
 
     const tabsHtml = batch.groups
       .map((grp, idx) => {
         const ps = batch.partStatuses[idx] || { status: "pending", articleId: "", error: "" };
         const art = ps.articleId ? articles.find((a) => a.id === ps.articleId) : null;
         const isCurrent = Boolean(art && art.id === activeArticleId);
+        const theme = batch.themes && batch.themes[idx] ? `${EL.escapeHtml(batch.themes[idx])} · ` : "";
         let badge = "";
         if (ps.status === "loading" || ps.status === "pending") badge = "生成中";
         else if (ps.status === "error") badge = "失败";
         else if (art && Array.isArray(art.missingWords) && art.missingWords.length > 0) badge = `漏 ${art.missingWords.length} 词`;
         else badge = `${grp.length} 词`;
-        return `<button type="button" class="chip ${isCurrent ? "is-selected" : ""}" data-batch-part="${idx}">第 ${idx + 1} 篇 · ${badge}</button>`;
+        return `<button type="button" class="chip ${isCurrent ? "is-selected" : ""}" data-batch-part="${idx}">第 ${idx + 1} 篇 · ${theme}${badge}</button>`;
       })
       .join("");
 
@@ -1981,13 +2053,23 @@
       .map((ps, idx) => (ps.status === "error" ? { idx, err: ps.error } : null))
       .filter(Boolean);
 
+    const planSummary = batch.manualSplit
+      ? `按词数均分为 ${batch.groups.length} 篇`
+      : batch.groups.length === 1
+        ? "AI 已合为 1 篇短文"
+        : `AI 已按主题拆为 ${batch.groups.length} 篇`;
+
     return `
       <div class="card batch-article-card">
         <div class="row-between">
           <div>
-            <strong>${srcLabel} · 共 ${totalWords} 词 · 拆成 ${batch.groups.length} 篇</strong>
+            <strong>${srcLabel} · 共 ${totalWords} 词 · ${planSummary}</strong>
             <div class="hint">
               ${
+                batch.uncoveredAttached > 0
+                  ? `已自动补归 ${batch.uncoveredAttached} 个未分类词 · `
+                  : ""
+              }${
                 batch.enriching
                   ? "正在后台补全音标、搭配与例句..."
                   : batch.enrichError
@@ -2854,6 +2936,25 @@
         }
       });
     });
+
+    const retryPlanBtn = rootEl.querySelector("#btn-retry-plan-groups");
+    if (retryPlanBtn) {
+      retryPlanBtn.addEventListener("click", () => {
+        if (activeBatch && !activeBatch.planning) {
+          runBatchPlan(activeBatch, batchRunId);
+        }
+      });
+    }
+
+    const manualSplitBtn = rootEl.querySelector("#btn-manual-even-split");
+    if (manualSplitBtn) {
+      manualSplitBtn.addEventListener("click", () => {
+        if (!activeBatch || activeBatch.planning) return;
+        const words = (activeBatch.wordInputs || []).map((w) => w.word);
+        const groups = splitWordsIntoArticleGroups(words);
+        applyBatchPlan(activeBatch, groups, groups.map(() => ""), 0, true, batchRunId);
+      });
+    }
 
     const retryEnrichBtn = rootEl.querySelector("#btn-retry-enrich");
     if (retryEnrichBtn) {
