@@ -572,6 +572,43 @@
 - **GitHub Pages**：`https://rnr404272282-boop.github.io/wordnote/`（`main` 分支根目录 `/`）
 - **新增规范**：`AGENTS.md` 新增**规则 8 · 发布同步推送（GitHub）**，以后每次完成版本提交与 Git Tag 后同步执行 `git push origin main --tags`；新增 `.gitignore` 防止误提交临时文件与本地密钥。
 
+---
+
+## 十八、阶段交接记录：v1.3.4 识词/贴词纠错与防漏词（2026-12-22 · 模型：Gemini 4 Helium）
+
+### [规则 3 · 范围锁定]
+- **本次允许修改的文件白名单（用户确认方案：A 高亮+手动采纳 / 不再扫一遍 / A 仅限采集确认入口）**：
+  - `DESIGN_AND_TECH_SPEC.md`、`index.html`、`css/style.css`、`js/llm.js`、`js/modules/vocab.js`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md`
+- **未触碰文件**：`AGENTS.md`、`manifest.json`、`js/store.js`、`js/adaptive.js`、`js/speech.js`、`js/modules/sentence.js`、`sync-worker/*`。`Schema v1` 零变更。
+
+### [规则 5 · 交接状态与基线]
+- **可回滚基线**：分支 `main`，标签 `v1.3.4`（上一基线 `v1.3.3` / `24fc872`）。
+- **已完成项**：
+  1. 按规则 2 先更新 `DESIGN_AND_TECH_SPEC.md`（登记 `EL.LLM.auditWords` 与 `extractWordsFromImage` 可选输出字段 `totalVisible` / `unreadable` / `certainty` / `locationHint`）；
+  2. `js/llm.js`：升级 `extractWordsFromImage` 逐行原文抄录（`maxTokens: 2400`、`totalVisible`、`unreadable`、仅 `unreadable` 非空时不抛错），新增 `EL.LLM.auditWords({ words })`（按 `index` 映射、英美变体判 `ok`、未覆盖/非法状态显式标 `uncertain`、结构异常抛错）；
+  3. `js/modules/vocab.js` & `css/style.css`：图片压缩升至 `1920px / 0.85`（超 `1.6MB` 回退 `1600px / 0.75`）；进入确认页自动触发 `auditWords`；核对失败显式报错并提供「重试核对」；疑似错词/释义不符行高亮并支持单条采纳/忽略与一键采纳全部；漏词提醒与模糊占位行（默认未勾选）；原图点击放大弹窗（`1.8x` 切换，确认即释放内存）；`补拍追加 / 选图追加`（去重追加且失败保留原清单）；修改输入不丢焦且提交前拦截未处理疑似错词；
+  4. `js/app.js` 升级 `APP_VERSION = "v1.3.4"`，`index.html` 静态资源升至 `?v=1.3.4`。
+- **未完成项 / 下阶段**：
+  - 词库存量错词体检（本版按用户选择暂不包含）；
+  - `v1.4.0 / Phase 2`（从短文抽取实用语法、`EL.Grammar`、底栏 5 项、语法联动造句）；
+  - 手机直连 `*.workers.dev` 同步失败的真机排查（待用户反馈直接访问 `/state` 的结果）。
+- **已知风险 / 待人工确认**：
+  - 真实线上视觉模型（`glm-4v-flash` / `openrouter/free` / `gemini`）输出 `totalVisible` 与 `unreadable` 的遵循度及 `auditWords` 实际耗时待真机实拍观察。
+
+### [规则 7 · 验收留证]
+- **静态语法与表情扫描**：
+  - `node --check` 全部 7 个前端 JS 文件 → `NODE_CHECK_ALL_7_PASSED`；
+  - `js/llm.js`、`js/modules/vocab.js`、`js/app.js` 表情符号扫描 → 全部 `NO_EMOJI`。
+- **自动化测试（9 套全通过，退出码 `0`）**：
+  - `verify_word_audit.js` → `ALL_WORD_AUDIT_ASSERTIONS_PASSED`（覆盖 `extractWordsFromImage` 原文 prompt、`maxTokens: 2400`、`totalVisible`、`unreadable`、仅 `unreadable` 不抛错；`auditWords` 的 `index` 匹配、错词/释义不符/英美变体/非法状态与漏项标 `uncertain`/异常抛错；UI 自动检错、单条采纳、一键采纳、忽略、提交拦截、核对失败不伪装 `ok` 与重试恢复；`1920px` 压缩、模糊占位未勾选不入库、原图放大弹窗、追加去重与追加失败保清单、无原图/核对字段入库）；
+  - `verify_photo_vocab.js`（已补充 `auditWords` mock）、`verify_flashcard.js`、`verify_anti_inflation.js`、`verify_sync.js`、`verify_blockers.js`、`verify_unit.js`、`verify_contracts.js`（已登记 `EL.LLM.auditWords`）、`verify_worker.mjs` 全部通过。
+- **双视口真实浏览器验证（Chrome CDP `1280×800` + `390×844`，`http://127.0.0.1:8766/index.html`）**：
+  - 全程 **`0` console error / `0` page exception**；
+  - 设置页「关于」显示 `v1.3.4 · 2026-12-22`；真实鼠标点击验证 `贴词录入 → 返回 → 贴词录入 → 解析词表` 均正常；
+  - 无 Key 时诚实显示 `自动拼写核对失败` / `尚未检错` / `重试核对`；模拟核对返回后验证 2 处问题高亮、单条采纳变 `receive`、忽略后显示 `未发现明显异常`、拍照流程 `疑似漏词提醒` / `偏模糊` / `补填单词（原图似 h...e）` / 放大弹窗 `role="dialog"` 与 `is-zoomed` 全部通过；
+  - 桌面 `scrollWidth: 1265 / innerWidth: 1280`；手机 `390×844` 下 `scrollWidth: 390 / innerWidth: 390`，`offenderCount: 0`。
+  - *(注：内置 `webview_browser` 子代理在 `贴词录入` 视图上点击 `#btn-paste-parse`/`#btn-scan-back-entry` 未响应且不支持 `fetch` mock，已改用本机真实 Chrome + CDP 真实鼠标事件完整复核并截图确认无任何前端缺陷。)*
+
 
 
 

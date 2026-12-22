@@ -20,7 +20,7 @@
     settings: "设置"
   };
 
-  const APP_VERSION = "v1.3.3";
+  const APP_VERSION = "v1.3.4";
   const APP_RELEASE_DATE = "2026-12-22";
 
   function formatSyncTime(ts) {

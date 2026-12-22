@@ -18,10 +18,16 @@
   let scanMode = "all"; // "all" | "marked"
   let scanSource = "photo"; // "photo" | "manual"
   let scanPreviewUrl = "";
-  let scanItems = []; // [{ id, word, pos, meaning, checked, inWordbook }]
+  let scanItems = []; // [{ id, word, rawWord, pos, meaning, checked, inWordbook, certainty, locationHint, auditStatus, suggestedWord, suggestedMeaning, issueNote, auditDirty }]
   let scanTruncated = false;
+  let scanTotalVisible = null;
+  let scanUnreadableCount = 0;
   let scanError = "";
   let isScanningImage = false;
+  let isAuditingWords = false;
+  let scanAuditError = "";
+  let scanAuditRunId = 0;
+  let scanAppendMode = false;
   let pasteRawText = "";
   let scanRunId = 0;
   let pasteKeyHandler = null;
@@ -169,6 +175,159 @@
     return missing;
   }
 
+  function makeScanItem(raw, idx) {
+    const r = raw && typeof raw === "object" ? raw : {};
+    const word = String(r.word || "").trim();
+    const isUnreadable = r.auditStatus === "unreadable";
+    return {
+      id: r.id || ("sc_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6) + "_" + (idx || 0)),
+      word,
+      rawWord: r.rawWord !== undefined ? String(r.rawWord) : word,
+      pos: String(r.pos || "").trim(),
+      meaning: String(r.meaning || "").trim(),
+      checked: typeof r.checked === "boolean" ? r.checked : !isUnreadable && Boolean(word),
+      inWordbook: word ? Boolean(EL.Store.getWord(word)) : false,
+      certainty: r.certainty === "low" ? "low" : "high",
+      locationHint: String(r.locationHint || "").trim().slice(0, 24),
+      auditStatus: r.auditStatus || "pending",
+      suggestedWord: String(r.suggestedWord || "").trim(),
+      suggestedMeaning: String(r.suggestedMeaning || "").trim(),
+      issueNote: String(r.issueNote || "").trim(),
+      auditDirty: Boolean(r.auditDirty)
+    };
+  }
+
+  function resetScanState() {
+    scanRunId += 1;
+    scanAuditRunId += 1;
+    scanPreviewUrl = "";
+    scanItems = [];
+    scanTruncated = false;
+    scanTotalVisible = null;
+    scanUnreadableCount = 0;
+    scanError = "";
+    isScanningImage = false;
+    isAuditingWords = false;
+    scanAuditError = "";
+    scanAppendMode = false;
+    pasteRawText = "";
+    scanStep = "entry";
+  }
+
+  function applySuggestionToScanItem(it) {
+    if (!it) return false;
+    let changed = false;
+    if (it.suggestedWord) {
+      it.word = it.suggestedWord;
+      it.inWordbook = Boolean(EL.Store.getWord(it.word));
+      changed = true;
+    }
+    if (it.suggestedMeaning) {
+      it.meaning = it.suggestedMeaning;
+      changed = true;
+    }
+    it.checked = Boolean(String(it.word || "").trim());
+    it.auditStatus = "ok";
+    it.suggestedWord = "";
+    it.suggestedMeaning = "";
+    it.issueNote = "";
+    it.auditDirty = false;
+    return changed;
+  }
+
+  function openPhotoZoomModal() {
+    if (!scanPreviewUrl) return;
+    let zoomed = false;
+    EL.App.openModal(`
+      <div class="stack">
+        <div class="row-between">
+          <h3 style="margin:0;">原图对照</h3>
+          <div class="row">
+            <button type="button" class="btn btn-sm btn-soft" id="btn-photo-zoom-toggle">放大 1.8x</button>
+            <button type="button" class="btn btn-sm btn-ghost" id="btn-photo-zoom-close">关闭</button>
+          </div>
+        </div>
+        <div class="hint">原图仅保留在当前页面内存，确认词单后立即释放。</div>
+        <div class="photo-zoom-wrap" id="photo-zoom-wrap">
+          <img src="${scanPreviewUrl}" alt="原图放大对照" class="photo-zoom-img" id="photo-zoom-img" />
+        </div>
+      </div>
+    `);
+    const modalRoot = document.getElementById("modal-root");
+    const closeBtn = modalRoot && modalRoot.querySelector("#btn-photo-zoom-close");
+    const toggleBtn = modalRoot && modalRoot.querySelector("#btn-photo-zoom-toggle");
+    const wrapEl = modalRoot && modalRoot.querySelector("#photo-zoom-wrap");
+    if (closeBtn) closeBtn.addEventListener("click", () => EL.App.closeModal());
+    if (toggleBtn && wrapEl) {
+      toggleBtn.addEventListener("click", () => {
+        zoomed = !zoomed;
+        wrapEl.classList.toggle("is-zoomed", zoomed);
+        toggleBtn.textContent = zoomed ? "适应屏宽" : "放大 1.8x";
+      });
+    }
+  }
+
+  async function runScanAudit(targetIds) {
+    if (!EL.LLM || typeof EL.LLM.auditWords !== "function") {
+      scanAuditError = "核对模块不可用";
+      isAuditingWords = false;
+      if (scanStep === "confirm") renderCurrent();
+      return;
+    }
+    const idSet = Array.isArray(targetIds) ? new Set(targetIds) : null;
+    const targets = scanItems.filter((it) => {
+      if (!String(it.word || "").trim()) return false;
+      if (idSet) return idSet.has(it.id);
+      return it.auditStatus !== "ignored";
+    });
+    if (!targets.length) {
+      isAuditingWords = false;
+      scanAuditError = "";
+      if (scanStep === "confirm") renderCurrent();
+      return;
+    }
+
+    const myAuditRun = ++scanAuditRunId;
+    const snapshots = targets.map((it) => ({
+      id: it.id,
+      word: String(it.word || "").trim(),
+      pos: String(it.pos || "").trim(),
+      meaning: String(it.meaning || "").trim()
+    }));
+
+    isAuditingWords = true;
+    scanAuditError = "";
+    if (scanStep === "confirm") renderCurrent();
+
+    try {
+      const res = await EL.LLM.auditWords({ words: snapshots });
+      if (myAuditRun !== scanAuditRunId || scanStep !== "confirm") return;
+      const items = (res && Array.isArray(res.items)) ? res.items : [];
+      snapshots.forEach((snap, idx) => {
+        const cur = scanItems.find((x) => x.id === snap.id);
+        const verdict = items[idx];
+        if (!cur || !verdict) return;
+        // Skip overwriting if user edited the word while audit was in flight
+        if (String(cur.word || "").trim().toLowerCase() !== snap.word.toLowerCase()) return;
+        cur.auditStatus = verdict.status || "uncertain";
+        cur.suggestedWord = verdict.suggestedWord || "";
+        cur.suggestedMeaning = verdict.suggestedMeaning || "";
+        cur.issueNote = verdict.reason || "";
+        cur.auditDirty = false;
+        if (!cur.rawWord) cur.rawWord = snap.word;
+      });
+      scanAuditError = "";
+    } catch (err) {
+      if (myAuditRun !== scanAuditRunId || scanStep !== "confirm") return;
+      scanAuditError = (err && err.message) || "自动拼写核对失败";
+    } finally {
+      if (myAuditRun === scanAuditRunId) {
+        isAuditingWords = false;
+        if (scanStep === "confirm") renderCurrent();
+      }
+    }
+  }
+
   function parsePastedWordText(rawText) {
     const text = String(rawText || "").replace(/\r\n/g, "\n").trim();
     if (!text) return [];
@@ -181,14 +340,18 @@
       const key = w.toLowerCase();
       if (seen.has(key)) return;
       seen.add(key);
-      items.push({
-        id: "sc_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6) + "_" + items.length,
-        word: w,
-        pos: "",
-        meaning: String(meaningRaw || "").trim().slice(0, 60),
-        checked: true,
-        inWordbook: Boolean(EL.Store.getWord(key))
-      });
+      items.push(
+        makeScanItem(
+          {
+            id: "sc_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6) + "_" + items.length,
+            word: w,
+            pos: "",
+            meaning: String(meaningRaw || "").trim().slice(0, 60),
+            checked: true
+          },
+          items.length
+        )
+      );
     };
 
     lines.forEach((line) => {
@@ -240,9 +403,9 @@
       };
       const finish = (imgSource, srcW, srcH) => {
         try {
-          let out = encodeCanvas(imgSource, srcW, srcH, 1440, 0.8);
-          if (out.dataUrl.length > 1100000) {
-            out = encodeCanvas(imgSource, srcW, srcH, 1120, 0.65);
+          let out = encodeCanvas(imgSource, srcW, srcH, 1920, 0.85);
+          if (out.dataUrl.length > 1600000) {
+            out = encodeCanvas(imgSource, srcW, srcH, 1600, 0.75);
           }
           const approxKB = Math.round((out.dataUrl.length * 0.75) / 1024);
           resolve({ dataUrl: out.dataUrl, width: out.width, height: out.height, approxKB });
@@ -842,19 +1005,28 @@
     }
   }
 
-  async function handlePhotoFile(file) {
+  async function handlePhotoFile(file, isAppend) {
     if (isScanningImage || !file) return;
+    const appendMode = Boolean(isAppend && scanStep === "confirm" && scanItems.length);
+    const prevPreviewUrl = scanPreviewUrl;
+    const prevSource = scanSource;
+    const prevStep = scanStep;
     const myRun = ++scanRunId;
+    let succeeded = false;
+    scanAuditRunId += 1;
+    isAuditingWords = false;
+    scanAppendMode = appendMode;
     isScanningImage = true;
     scanError = "";
-    scanSource = "photo";
-    scanPreviewUrl = "";
+    if (!appendMode) {
+      scanSource = "photo";
+      scanPreviewUrl = "";
+    }
     renderCurrent();
 
     try {
       const compressed = await compressImageToDataUrl(file);
       if (myRun !== scanRunId) return;
-      scanPreviewUrl = compressed.dataUrl;
       const existing = EL.Store.getAllWords().map((w) => w.word).slice(0, 80);
       const res = await EL.LLM.extractWordsFromImage({
         imageDataUrl: compressed.dataUrl,
@@ -862,26 +1034,112 @@
         existingWords: existing
       });
       if (myRun !== scanRunId) return;
-      scanTruncated = Boolean(res.truncated);
-      scanItems = res.words.map((item, idx) => ({
-        id: "sc_" + Date.now() + "_" + idx,
-        word: item.word,
-        pos: item.pos || "",
-        meaning: item.meaning || "",
-        checked: true,
-        inWordbook: Boolean(EL.Store.getWord(item.word))
-      }));
+
+      const unreadableArr = Array.isArray(res.unreadable) ? res.unreadable : [];
+      const baseTs = Date.now();
+      const wordEntries = res.words.map((item, idx) =>
+        makeScanItem(
+          {
+            id: "sc_" + baseTs + "_" + idx,
+            word: item.word,
+            rawWord: item.word,
+            pos: item.pos || "",
+            meaning: item.meaning || "",
+            checked: true,
+            certainty: item.certainty || "high",
+            locationHint: item.locationHint || "",
+            auditStatus: "pending"
+          },
+          idx
+        )
+      );
+      const unreadableEntries = unreadableArr.map((u, idx) =>
+        makeScanItem(
+          {
+            id: "sc_u_" + baseTs + "_" + idx,
+            word: "",
+            rawWord: u.rawGuess || "",
+            pos: "",
+            meaning: "",
+            checked: false,
+            certainty: "low",
+            locationHint: u.locationHint || "",
+            auditStatus: "unreadable",
+            issueNote: u.reason || "字迹模糊，请对照原图补填"
+          },
+          idx
+        )
+      );
+
+      let idsToAudit = [];
+      if (appendMode) {
+        const existingKeys = new Set(
+          scanItems
+            .map((it) => String(it.word || "").trim().toLowerCase())
+            .filter(Boolean)
+        );
+        const newWords = [];
+        wordEntries.forEach((entry) => {
+          const k = entry.word.toLowerCase();
+          if (existingKeys.has(k)) return;
+          existingKeys.add(k);
+          newWords.push(entry);
+        });
+        scanItems = scanItems.concat(newWords, unreadableEntries);
+        idsToAudit = newWords.map((it) => it.id);
+        scanPreviewUrl = compressed.dataUrl;
+        scanSource = "photo";
+        scanTruncated = scanTruncated || Boolean(res.truncated);
+        if (typeof res.totalVisible === "number" && typeof scanTotalVisible === "number") {
+          scanTotalVisible += res.totalVisible;
+        } else {
+          scanTotalVisible = null;
+        }
+        scanUnreadableCount += unreadableEntries.length;
+        const msg = newWords.length || unreadableEntries.length
+          ? `已追加 ${newWords.length} 词${unreadableEntries.length ? `，另标出 ${unreadableEntries.length} 处模糊项` : ""}`
+          : "未发现新的未录入词";
+        EL.App.toast(msg, "success");
+      } else {
+        scanPreviewUrl = compressed.dataUrl;
+        scanSource = "photo";
+        scanTruncated = Boolean(res.truncated);
+        scanTotalVisible = typeof res.totalVisible === "number" ? res.totalVisible : null;
+        scanUnreadableCount = unreadableEntries.length;
+        scanItems = wordEntries.concat(unreadableEntries);
+        idsToAudit = wordEntries.map((it) => it.id);
+      }
+
       scanStep = "confirm";
       scanError = "";
+      scanAuditError = "";
+      isScanningImage = false;
+      scanAppendMode = false;
+      succeeded = true;
+      renderCurrent();
+
+      if (idsToAudit.length) {
+        runScanAudit(idsToAudit);
+      }
+      return;
     } catch (err) {
       if (myRun !== scanRunId) return;
-      scanPreviewUrl = "";
-      scanError = (err && err.message) || "识别失败，请重试或改用「贴词录入」";
-      EL.App.toast(scanError, "danger");
-      scanStep = "entry";
+      const errMsg = (err && err.message) || "识别失败，请重试或改用「贴词录入」";
+      if (appendMode) {
+        scanPreviewUrl = prevPreviewUrl;
+        scanSource = prevSource;
+        scanStep = prevStep;
+        EL.App.toast(`追加识图失败：${errMsg}`, "danger");
+      } else {
+        scanPreviewUrl = "";
+        scanError = errMsg;
+        EL.App.toast(scanError, "danger");
+        scanStep = "entry";
+      }
     } finally {
-      if (myRun === scanRunId) {
+      if (myRun === scanRunId && !succeeded) {
         isScanningImage = false;
+        scanAppendMode = false;
         renderCurrent();
       }
     }
@@ -893,13 +1151,19 @@
       EL.App.toast("未解析到英文单词，请检查粘贴内容", "warn");
       return;
     }
+    scanAuditRunId += 1;
     scanSource = "manual";
     scanPreviewUrl = "";
     scanTruncated = false;
+    scanTotalVisible = null;
+    scanUnreadableCount = 0;
     scanError = "";
+    scanAuditError = "";
+    scanAppendMode = false;
     scanItems = parsed;
     scanStep = "confirm";
     renderCurrent();
+    runScanAudit(parsed.map((it) => it.id));
   }
 
   function applyBatchPlan(batch, groups, themes, uncoveredAttached, isManualSplit, runId) {
@@ -951,6 +1215,23 @@
       return;
     }
 
+    const unresolvedIssues = scanItems.filter(
+      (item) =>
+        item.checked &&
+        String(item.word || "").trim().length > 0 &&
+        (item.auditStatus === "typo" || item.auditStatus === "meaning_mismatch")
+    );
+    if (unresolvedIssues.length) {
+      const sample = unresolvedIssues.slice(0, 3).map((x) => x.word).join("、");
+      if (
+        !window.confirm(
+          `还有 ${unresolvedIssues.length} 个疑似拼错或释义不符的单词未处理（${sample}${unresolvedIssues.length > 3 ? " 等" : ""}），确定仍按当前拼写录入吗？`
+        )
+      ) {
+        return;
+      }
+    }
+
     const dedup = [];
     const seen = new Set();
     checked.forEach((item) => {
@@ -982,13 +1263,8 @@
     }
     await EL.Store.save();
 
-    // Release raw preview image from memory right after confirmation.
-    scanPreviewUrl = "";
-    scanItems = [];
-    scanTruncated = false;
-    scanError = "";
-    pasteRawText = "";
-    scanStep = "entry";
+    // Release raw preview image and transient audit state from memory right after confirmation.
+    resetScanState();
 
     const runId = ++batchRunId;
     activeBatch = {
@@ -1524,8 +1800,8 @@
       return `
         <div class="card fc-entry">
           <div class="spinner" style="width:24px;height:24px;margin:0 auto 12px;"></div>
-          <h2 class="fc-entry-title">正在识别图片中的单词</h2>
-          <p class="hint">已压缩后发送至 ${EL.escapeHtml(vis.activeModel)}，原图不会保存</p>
+          <h2 class="fc-entry-title">${scanAppendMode ? "正在追加识别新图片" : "正在识别图片中的单词"}</h2>
+          <p class="hint">已高清压缩后发送至 ${EL.escapeHtml(vis.activeModel)}，原图不会保存</p>
           <button type="button" class="btn btn-ghost btn-sm" id="btn-scan-cancel-loading" style="margin-top:16px;">取消</button>
         </div>
       `;
@@ -1551,20 +1827,164 @@
     }
 
     if (scanStep === "confirm") {
+      const wordItems = scanItems.filter((it) => String(it.word || "").trim().length > 0);
       const checkedCount = scanItems.filter((it) => it.checked && String(it.word || "").trim()).length;
-      const dupCount = scanItems.filter((it) => it.inWordbook).length;
+      const dupCount = wordItems.filter((it) => it.inWordbook).length;
+      const issueItems = wordItems.filter((it) => it.auditStatus === "typo" || it.auditStatus === "meaning_mismatch");
+      const fixableCount = issueItems.filter((it) => it.suggestedWord || it.suggestedMeaning).length;
+      const uncertainCount = wordItems.filter((it) => it.auditStatus === "uncertain").length;
+      const pendingCount = wordItems.filter((it) => it.auditStatus === "pending").length;
+      const dirtyItems = wordItems.filter((it) => it.auditDirty);
+      const unreadableRows = scanItems.filter((it) => it.auditStatus === "unreadable" && !String(it.word || "").trim());
+      const showOmissionWarn =
+        (typeof scanTotalVisible === "number" && scanTotalVisible > wordItems.length) ||
+        unreadableRows.length > 0;
+
+      let auditBarHtml = "";
+      if (isAuditingWords) {
+        auditBarHtml = `
+          <div class="scan-audit-bar is-loading">
+            <div class="row">
+              <span class="spinner"></span>
+              <span>正在用主模型核对拼写与中文释义...</span>
+            </div>
+          </div>
+        `;
+      } else if (scanAuditError) {
+        auditBarHtml = `
+          <div class="scan-audit-bar is-error">
+            <span>自动拼写核对失败：${EL.escapeHtml(scanAuditError)}（当前词单尚未检错）</span>
+            <button type="button" class="btn btn-sm btn-soft" id="btn-scan-retry-audit">重试核对</button>
+          </div>
+        `;
+      } else if (issueItems.length > 0 || uncertainCount > 0) {
+        const parts = [];
+        if (issueItems.length > 0) parts.push(`发现 ${issueItems.length} 处疑似拼写/释义问题`);
+        if (uncertainCount > 0) parts.push(`${uncertainCount} 处待人工确认`);
+        auditBarHtml = `
+          <div class="scan-audit-bar is-warn">
+            <span>${parts.join(" · ")}</span>
+            <div class="row">
+              ${fixableCount > 0 ? `<button type="button" class="btn btn-sm btn-primary" id="btn-scan-apply-all">一键采纳全部建议 (${fixableCount})</button>` : ""}
+              ${dirtyItems.length > 0 ? `<button type="button" class="btn btn-sm btn-soft" id="btn-scan-reaudit-dirty">重新核对修改项 (${dirtyItems.length})</button>` : ""}
+            </div>
+          </div>
+        `;
+      } else if (dirtyItems.length > 0) {
+        auditBarHtml = `
+          <div class="scan-audit-bar">
+            <span>有 ${dirtyItems.length} 个词已修改或手动新增，尚未核对拼写</span>
+            <button type="button" class="btn btn-sm btn-soft" id="btn-scan-reaudit-dirty">核对修改项</button>
+          </div>
+        `;
+      } else if (wordItems.length > 0 && pendingCount === 0) {
+        auditBarHtml = `
+          <div class="scan-audit-bar is-ok">
+            <span>已完成拼写与释义核对，未发现明显异常</span>
+          </div>
+        `;
+      }
+
+      const omissionHtml = showOmissionWarn
+        ? `<div class="coverage-warn" style="margin-top:10px;">
+            <span>
+              疑似漏词提醒：${
+                typeof scanTotalVisible === "number"
+                  ? `原图估算约 ${scanTotalVisible} 处词条，当前识别 ${wordItems.length} 处`
+                  : `当前识别 ${wordItems.length} 处`
+              }${unreadableRows.length > 0 ? `，另有 ${unreadableRows.length} 处字迹模糊待补填` : ""}。请点原图放大对照，或补拍追加。
+            </span>
+          </div>`
+        : "";
+
+      const renderScanRow = (it) => {
+        const isUnreadablePlaceholder = it.auditStatus === "unreadable" && !String(it.word || "").trim();
+        const isIssue = !isUnreadablePlaceholder && (it.auditStatus === "typo" || it.auditStatus === "meaning_mismatch");
+        const isUncertain = !isUnreadablePlaceholder && it.auditStatus === "uncertain";
+        const rowCls = [
+          "scan-row",
+          !it.checked ? "is-unchecked" : "",
+          isUnreadablePlaceholder ? "is-unreadable" : "",
+          isIssue ? "is-typo" : "",
+          isUncertain ? "is-uncertain" : ""
+        ].filter(Boolean).join(" ");
+
+        const badges = [];
+        if (it.locationHint) badges.push(`<span class="tag scan-loc-tag">${EL.escapeHtml(it.locationHint)}</span>`);
+        if (!isUnreadablePlaceholder && it.inWordbook) badges.push(`<span class="tag tag-warn scan-dup-tag">已有</span>`);
+        if (!isUnreadablePlaceholder && it.certainty === "low") badges.push(`<span class="tag tag-warn scan-dup-tag">偏模糊</span>`);
+
+        let noteHtml = "";
+        if (isUnreadablePlaceholder) {
+          const guessTxt = it.rawWord ? `猜测：${EL.escapeHtml(it.rawWord)} · ` : "";
+          noteHtml = `
+            <div class="scan-suggestion is-unreadable">
+              <span class="scan-suggestion-text">${guessTxt}${EL.escapeHtml(it.issueNote || "字迹模糊，请对照原图补填")}</span>
+            </div>
+          `;
+        } else if (isIssue) {
+          const sugParts = [];
+          if (it.suggestedWord) sugParts.push(`建议拼写：<strong>${EL.escapeHtml(it.suggestedWord)}</strong>`);
+          if (it.suggestedMeaning) sugParts.push(`建议释义：<strong>${EL.escapeHtml(it.suggestedMeaning)}</strong>`);
+          const canApply = Boolean(it.suggestedWord || it.suggestedMeaning);
+          const origDiff =
+            it.rawWord && it.rawWord.toLowerCase() !== String(it.word || "").toLowerCase()
+              ? `原识别 ${EL.escapeHtml(it.rawWord)} · `
+              : "";
+          noteHtml = `
+            <div class="scan-suggestion">
+              <div class="scan-suggestion-text">
+                ${origDiff}${sugParts.join(" / ")}${sugParts.length && it.issueNote ? " · " : ""}${EL.escapeHtml(it.issueNote || "")}
+              </div>
+              <div class="row scan-suggestion-actions">
+                ${canApply ? `<button type="button" class="btn btn-sm btn-primary" data-scan-apply="${EL.escapeHtml(it.id)}">采纳</button>` : ""}
+                <button type="button" class="btn btn-sm btn-ghost" data-scan-ignore="${EL.escapeHtml(it.id)}">忽略</button>
+              </div>
+            </div>
+          `;
+        } else if (isUncertain) {
+          noteHtml = `
+            <div class="scan-suggestion is-uncertain">
+              <span class="scan-suggestion-text">${EL.escapeHtml(it.issueNote || "请人工确认该词拼写与含义")}</span>
+              <div class="row scan-suggestion-actions">
+                <button type="button" class="btn btn-sm btn-ghost" data-scan-ignore="${EL.escapeHtml(it.id)}">忽略</button>
+              </div>
+            </div>
+          `;
+        }
+
+        const placeholderWord = isUnreadablePlaceholder
+          ? (it.rawWord ? `补填单词（原图似 ${it.rawWord}）` : "补填此位置单词")
+          : "英文单词";
+
+        return `
+          <div class="${rowCls}">
+            <div class="scan-row-main">
+              <input type="checkbox" class="scan-check" data-scan-toggle="${EL.escapeHtml(it.id)}" ${it.checked ? "checked" : ""} aria-label="选中 ${EL.escapeHtml(it.word || it.locationHint || "单词")}" />
+              <input type="text" class="input scan-word-input" data-scan-word="${EL.escapeHtml(it.id)}" value="${EL.escapeHtml(it.word)}" placeholder="${EL.escapeHtml(placeholderWord)}" />
+              <input type="text" class="input scan-meaning-input" data-scan-meaning="${EL.escapeHtml(it.id)}" value="${EL.escapeHtml(it.meaning)}" placeholder="中文释义（可选）" />
+              ${badges.join("")}
+              <button type="button" class="btn btn-sm btn-ghost scan-del-btn" data-scan-del="${EL.escapeHtml(it.id)}" aria-label="删除">×</button>
+            </div>
+            ${noteHtml}
+          </div>
+        `;
+      };
 
       return `
         <div class="card photo-card">
           <div class="card-title">
-            <span>确认单词（${checkedCount} / ${scanItems.length}）</span>
+            <span>确认单词（${checkedCount} / ${wordItems.length}${unreadableRows.length ? ` · 模糊 ${unreadableRows.length}` : ""}）</span>
             <button type="button" class="btn btn-sm btn-ghost" id="btn-scan-back-entry">重拍 / 取消</button>
           </div>
 
           <div class="scan-head-row">
             ${
               scanPreviewUrl
-                ? `<img src="${scanPreviewUrl}" alt="拍照预览" class="photo-preview-thumb" />`
+                ? `<button type="button" class="photo-preview-btn" id="btn-scan-zoom-photo" aria-label="放大查看原图">
+                    <img src="${scanPreviewUrl}" alt="拍照预览" class="photo-preview-thumb" />
+                    <span class="photo-preview-hint">点图放大</span>
+                  </button>`
                 : ""
             }
             <div class="scan-head-meta">
@@ -1582,8 +2002,17 @@
                 }
               </div>
               ${scanTruncated ? `<div class="hint" style="color:var(--warn);margin-top:4px;">图中词数较多，已截取前 40 词，请按需勾选。</div>` : ""}
+              <div class="row" style="margin-top:8px;">
+                <input id="scan-append-camera-input" type="file" accept="image/*" capture="environment" hidden />
+                <input id="scan-append-file-input" type="file" accept="image/*" hidden />
+                <button type="button" class="btn btn-sm btn-soft" id="btn-scan-append-camera">补拍追加</button>
+                <button type="button" class="btn btn-sm btn-ghost" id="btn-scan-append-album">选图追加</button>
+              </div>
             </div>
           </div>
+
+          ${auditBarHtml}
+          ${omissionHtml}
 
           <div class="row-between" style="margin:12px 0 8px;">
             <div class="row">
@@ -1594,17 +2023,7 @@
           </div>
 
           <div class="scan-list">
-            ${scanItems
-              .map(
-                (it) => `<div class="scan-row ${it.checked ? "" : "is-unchecked"}">
-                  <input type="checkbox" class="scan-check" data-scan-toggle="${EL.escapeHtml(it.id)}" ${it.checked ? "checked" : ""} aria-label="选中 ${EL.escapeHtml(it.word)}" />
-                  <input type="text" class="input scan-word-input" data-scan-word="${EL.escapeHtml(it.id)}" value="${EL.escapeHtml(it.word)}" placeholder="英文单词" />
-                  <input type="text" class="input scan-meaning-input" data-scan-meaning="${EL.escapeHtml(it.id)}" value="${EL.escapeHtml(it.meaning)}" placeholder="中文释义（可选）" />
-                  ${it.inWordbook ? `<span class="tag tag-warn scan-dup-tag">已有</span>` : ""}
-                  <button type="button" class="btn btn-sm btn-ghost scan-del-btn" data-scan-del="${EL.escapeHtml(it.id)}" aria-label="删除">×</button>
-                </div>`
-              )
-              .join("")}
+            ${scanItems.map(renderScanRow).join("")}
           </div>
 
           <div class="scan-add-row">
@@ -2672,7 +3091,13 @@
       scanCancelLoadBtn.addEventListener("click", () => {
         scanRunId += 1;
         isScanningImage = false;
-        scanPreviewUrl = "";
+        if (scanAppendMode && scanItems.length) {
+          scanAppendMode = false;
+          scanStep = "confirm";
+        } else {
+          scanAppendMode = false;
+          scanPreviewUrl = "";
+        }
         renderCurrent();
       });
     }
@@ -2680,13 +3105,97 @@
     const scanBackBtn = rootEl.querySelector("#btn-scan-back-entry");
     if (scanBackBtn) {
       scanBackBtn.addEventListener("click", () => {
-        scanStep = "entry";
-        scanPreviewUrl = "";
-        scanItems = [];
-        scanTruncated = false;
+        resetScanState();
         renderCurrent();
       });
     }
+
+    const scanZoomBtn = rootEl.querySelector("#btn-scan-zoom-photo");
+    if (scanZoomBtn) {
+      scanZoomBtn.addEventListener("click", openPhotoZoomModal);
+    }
+
+    const appendCamBtn = rootEl.querySelector("#btn-scan-append-camera");
+    const appendCamInput = rootEl.querySelector("#scan-append-camera-input");
+    if (appendCamBtn && appendCamInput) {
+      appendCamBtn.addEventListener("click", () => appendCamInput.click());
+      appendCamInput.addEventListener("change", (e) => {
+        const file = e.target.files && e.target.files[0];
+        e.target.value = "";
+        if (file) handlePhotoFile(file, true);
+      });
+    }
+
+    const appendAlbumBtn = rootEl.querySelector("#btn-scan-append-album");
+    const appendFileInput = rootEl.querySelector("#scan-append-file-input");
+    if (appendAlbumBtn && appendFileInput) {
+      appendAlbumBtn.addEventListener("click", () => appendFileInput.click());
+      appendFileInput.addEventListener("change", (e) => {
+        const file = e.target.files && e.target.files[0];
+        e.target.value = "";
+        if (file) handlePhotoFile(file, true);
+      });
+    }
+
+    const retryAuditBtn = rootEl.querySelector("#btn-scan-retry-audit");
+    if (retryAuditBtn) {
+      retryAuditBtn.addEventListener("click", () => {
+        const ids = scanItems
+          .filter((it) => String(it.word || "").trim() && it.auditStatus !== "ignored")
+          .map((it) => it.id);
+        runScanAudit(ids);
+      });
+    }
+
+    const reauditDirtyBtn = rootEl.querySelector("#btn-scan-reaudit-dirty");
+    if (reauditDirtyBtn) {
+      reauditDirtyBtn.addEventListener("click", () => {
+        const ids = scanItems
+          .filter((it) => String(it.word || "").trim() && (it.auditDirty || it.auditStatus === "pending"))
+          .map((it) => it.id);
+        runScanAudit(ids);
+      });
+    }
+
+    const applyAllBtn = rootEl.querySelector("#btn-scan-apply-all");
+    if (applyAllBtn) {
+      applyAllBtn.addEventListener("click", () => {
+        let applied = 0;
+        scanItems.forEach((it) => {
+          if (
+            (it.auditStatus === "typo" || it.auditStatus === "meaning_mismatch") &&
+            (it.suggestedWord || it.suggestedMeaning)
+          ) {
+            if (applySuggestionToScanItem(it)) applied += 1;
+          }
+        });
+        if (applied > 0) EL.App.toast(`已采纳 ${applied} 条修正建议`, "success");
+        renderCurrent();
+      });
+    }
+
+    rootEl.querySelectorAll("[data-scan-apply]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.getAttribute("data-scan-apply");
+        const found = scanItems.find((it) => it.id === id);
+        if (found) {
+          applySuggestionToScanItem(found);
+          renderCurrent();
+        }
+      });
+    });
+
+    rootEl.querySelectorAll("[data-scan-ignore]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.getAttribute("data-scan-ignore");
+        const found = scanItems.find((it) => it.id === id);
+        if (found) {
+          found.auditStatus = "ignored";
+          found.auditDirty = false;
+          renderCurrent();
+        }
+      });
+    });
 
     const goSettingsVisBtn = rootEl.querySelector("#btn-go-settings-vision");
     if (goSettingsVisBtn) {
@@ -2713,7 +3222,16 @@
         const found = scanItems.find((it) => it.id === id);
         if (found) {
           found.word = e.target.value;
-          found.inWordbook = Boolean(EL.Store.getWord(e.target.value));
+          found.inWordbook = Boolean(e.target.value.trim() && EL.Store.getWord(e.target.value));
+          found.auditDirty = true;
+          if (found.auditStatus === "unreadable" && e.target.value.trim()) {
+            found.checked = true;
+          }
+          const confirmBtn = rootEl.querySelector("#btn-scan-confirm");
+          if (confirmBtn) {
+            const cnt = scanItems.filter((it) => it.checked && String(it.word || "").trim()).length;
+            confirmBtn.disabled = cnt === 0 || cnt > PHOTO_MAX_WORDS;
+          }
         }
       });
     });
@@ -2722,7 +3240,10 @@
       inp.addEventListener("input", (e) => {
         const id = inp.getAttribute("data-scan-meaning");
         const found = scanItems.find((it) => it.id === id);
-        if (found) found.meaning = e.target.value;
+        if (found) {
+          found.meaning = e.target.value;
+          found.auditDirty = true;
+        }
       });
     });
 
@@ -2730,7 +3251,7 @@
       btn.addEventListener("click", () => {
         const id = btn.getAttribute("data-scan-del");
         scanItems = scanItems.filter((it) => it.id !== id);
-        if (!scanItems.length) scanStep = "entry";
+        if (!scanItems.length) resetScanState();
         renderCurrent();
       });
     });
@@ -2738,7 +3259,9 @@
     const scanSelAllBtn = rootEl.querySelector("#btn-scan-select-all");
     if (scanSelAllBtn) {
       scanSelAllBtn.addEventListener("click", () => {
-        scanItems.forEach((it) => { it.checked = true; });
+        scanItems.forEach((it) => {
+          if (String(it.word || "").trim()) it.checked = true;
+        });
         renderCurrent();
       });
     }
@@ -2766,14 +3289,18 @@
           EL.App.toast("清单中已有该单词", "warn");
           return;
         }
-        scanItems.push({
-          id: "sc_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
-          word: w,
-          pos: "",
-          meaning: m,
-          checked: true,
-          inWordbook: Boolean(EL.Store.getWord(w))
-        });
+        scanItems.push(
+          makeScanItem({
+            id: "sc_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
+            word: w,
+            rawWord: w,
+            pos: "",
+            meaning: m,
+            checked: true,
+            auditStatus: "pending",
+            auditDirty: true
+          })
+        );
         renderCurrent();
       });
     }

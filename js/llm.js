@@ -390,19 +390,22 @@
       const modeRule =
         scanMode === "marked"
           ? "ONLY extract English words or short phrases that are visibly circled, underlined, boxed, or highlighted by the user."
-          : "Extract practical English vocabulary words or short phrases visible in the image (skip page numbers, standalone articles/pronouns/basic prepositions like the, a, is, in, of, and noise).";
+          : "Extract ALL practical English vocabulary words or short phrases visible in the image (skip page numbers, standalone articles/pronouns/basic prepositions like the, a, is, in, of, and noise).";
       const existingList = Array.isArray(existingWords)
         ? existingWords.map((w) => String(w || "").trim()).filter(Boolean).slice(0, 80)
         : [];
 
       const systemPrompt = [
-        "You read English vocabulary from photos (textbooks, handwritten notes, printed word lists, screenshots).",
+        "You transcribe English vocabulary from photos (textbooks, handwritten notes, printed word lists, screenshots).",
+        "Scan systematically top-to-bottom, column-by-column so you do not skip lines.",
         "Return ONLY valid JSON matching this schema:",
-        '{"words":[{"word":"English word or phrase","pos":"v./n./adj./adv.","meaning":"简洁中文释义(若图上无中文则按常见义补全)"}]}',
+        '{"totalVisible":12,"words":[{"word":"exact text as written","pos":"v./n./adj./adv.","meaning":"简洁中文释义(若图上无中文则按常见义补全)","certainty":"high|low","locationHint":"第3行"}],"unreadable":[{"rawGuess":"p...n","locationHint":"第7行右侧","reason":"字迹模糊或反光"}]}',
         "Rules:",
-        "- Keep base/dictionary spelling accurately; fix obvious OCR truncation only when certain.",
+        "- Transcribe spelling EXACTLY as shown in the image (even if the user misspelled it on paper). Do NOT silently fix misspellings; mark uncertain letters with certainty:\"low\".",
         "- Do not invent words not present in the image.",
-        "- Keep at most 40 unique words/phrases."
+        "- If a vocabulary entry is blurry, crossed out, cropped, or illegible, put it into `unreadable` with `locationHint`, `rawGuess` (if partly readable), and concise Chinese `reason` instead of silently skipping it.",
+        "- `totalVisible` is your best integer count of all target vocabulary entries in the image (including unreadable ones).",
+        "- Keep at most 40 unique entries in `words`."
       ].join("\n");
 
       const userText = [
@@ -426,8 +429,8 @@
             ]
           }
         ],
-        temperature: 0.2,
-        maxTokens: 1800,
+        temperature: 0.15,
+        maxTokens: 2400,
         timeoutMs: 60000,
         isVision: true
       });
@@ -448,17 +451,161 @@
         cleaned.push({
           word,
           pos: item && typeof item.pos === "string" ? item.pos.trim() : "",
-          meaning: item && typeof item.meaning === "string" ? item.meaning.trim() : ""
+          meaning: item && typeof item.meaning === "string" ? item.meaning.trim() : "",
+          certainty: item && item.certainty === "low" ? "low" : "high",
+          locationHint: item && typeof item.locationHint === "string" ? item.locationHint.trim().slice(0, 24) : ""
         });
       }
-      if (!cleaned.length) {
+
+      const unreadable = [];
+      if (Array.isArray(parsed.unreadable)) {
+        for (let i = 0; i < parsed.unreadable.length && unreadable.length < 20; i += 1) {
+          const u = parsed.unreadable[i];
+          if (!u || typeof u !== "object") continue;
+          const rawGuess = typeof u.rawGuess === "string" ? u.rawGuess.trim().slice(0, 48) : "";
+          const locationHint = typeof u.locationHint === "string" ? u.locationHint.trim().slice(0, 24) : "";
+          const reason = typeof u.reason === "string" ? u.reason.trim().slice(0, 48) : "";
+          if (!rawGuess && !locationHint && !reason) continue;
+          unreadable.push({
+            rawGuess,
+            locationHint: locationHint || `未识别处 ${unreadable.length + 1}`,
+            reason: reason || "字迹模糊，请对照原图确认"
+          });
+        }
+      }
+
+      const tvRaw =
+        parsed.totalVisible !== null &&
+        parsed.totalVisible !== undefined &&
+        parsed.totalVisible !== "" &&
+        typeof parsed.totalVisible !== "boolean"
+          ? Number(parsed.totalVisible)
+          : NaN;
+      const totalVisible = Number.isFinite(tvRaw) && tvRaw >= 0 ? Math.round(tvRaw) : null;
+
+      if (!cleaned.length && !unreadable.length) {
         throw new Error("未从图片中识别到英文单词，请确保文字清晰后重拍，或改用「贴词录入」。");
       }
       const truncated = cleaned.length > 40;
       return {
         words: cleaned.slice(0, 40),
-        truncated
+        truncated,
+        totalVisible,
+        unreadable
       };
+    },
+
+    async auditWords({ words }) {
+      const list = Array.isArray(words) ? words : [];
+      const cleanList = list
+        .map((w) => {
+          if (typeof w === "string") return { word: w.trim(), pos: "", meaning: "" };
+          return {
+            word: w && typeof w.word === "string" ? w.word.trim() : "",
+            pos: w && typeof w.pos === "string" ? w.pos.trim() : "",
+            meaning: w && typeof w.meaning === "string" ? w.meaning.trim() : ""
+          };
+        })
+        .filter((w) => w.word.length > 0)
+        .slice(0, 40);
+      if (!cleanList.length) {
+        throw new Error("缺少需要核对的单词列表");
+      }
+
+      const systemPrompt = [
+        "You are a careful English spelling and vocabulary proofreader for a Chinese learner.",
+        "Check every numbered entry for spelling mistakes, handwritten copying errors, OCR confusion (rn/m, l/1/I, cl/d), non-words, or mismatch between the English word and the learner's Chinese meaning.",
+        "Return ONLY valid JSON matching this schema:",
+        '{"items":[{"index":1,"word":"exact input word","status":"ok|typo|meaning_mismatch|uncertain","suggestedWord":"","suggestedMeaning":"","reason":""}]}',
+        "Rules:",
+        "- Keep `index` matching the input line number. Output an item for EVERY input entry.",
+        "- Valid US or UK spellings (e.g. color/colour, organize/organise, program/programme) MUST be marked `ok`.",
+        "- `typo`: misspelled word, handwritten typo, or OCR error (e.g. recieve -> receive, definately -> definitely, l1brary -> library). Fill `suggestedWord` with the correct word and concise Chinese `reason` (<=25 chars).",
+        "- `meaning_mismatch`: valid English word that clearly conflicts with the given Chinese meaning (e.g. desert + 甜点 -> suggestedWord:\"dessert\", suggestedMeaning:\"甜点\"; or clarify + 桌子 -> suggestedMeaning:\"澄清，解释清楚\").",
+        "- `uncertain`: nonsense string, ambiguous OCR fragment, rare abbreviation, or unsure spelling. Explain briefly in Chinese `reason`.",
+        "- If status is `ok`, leave `suggestedWord`, `suggestedMeaning`, and `reason` as empty strings."
+      ].join("\n");
+
+      const promptLines = cleanList.map((w, idx) => {
+        const meta = [w.pos, w.meaning].filter(Boolean).join(" ");
+        return meta ? `${idx + 1}. ${w.word} | ${meta}` : `${idx + 1}. ${w.word}`;
+      });
+      const userPrompt = ["Proofread these vocabulary entries:", ...promptLines].join("\n");
+      const maxTokens = Math.min(2400, Math.max(600, cleanList.length * 75));
+
+      const res = await chatJSON({ systemPrompt, userPrompt, temperature: 0.1, maxTokens });
+      if (!res || !Array.isArray(res.items) || !res.items.length) {
+        throw new Error("拼写核对结果缺少有效的 items 数组");
+      }
+
+      const VALID_STATUSES = new Set(["ok", "typo", "meaning_mismatch", "uncertain"]);
+      const byIndex = new Map();
+      const byWord = new Map();
+      res.items.forEach((rawItem) => {
+        if (!rawItem || typeof rawItem !== "object") return;
+        const idxNum = Number(rawItem.index);
+        if (Number.isInteger(idxNum) && idxNum >= 1 && idxNum <= cleanList.length && !byIndex.has(idxNum - 1)) {
+          byIndex.set(idxNum - 1, rawItem);
+        }
+        const rw = typeof rawItem.word === "string" ? rawItem.word.trim().toLowerCase() : "";
+        if (rw && !byWord.has(rw)) byWord.set(rw, rawItem);
+      });
+
+      const normalized = cleanList.map((input, idx) => {
+        const hit = byIndex.get(idx) || byWord.get(input.word.toLowerCase());
+        if (!hit) {
+          return {
+            word: input.word,
+            status: "uncertain",
+            suggestedWord: "",
+            suggestedMeaning: "",
+            reason: "核对结果未覆盖该词，请手动确认"
+          };
+        }
+        let status = typeof hit.status === "string" ? hit.status.trim() : "";
+        if (!VALID_STATUSES.has(status)) {
+          status = "uncertain";
+        }
+        let suggestedWord = typeof hit.suggestedWord === "string" ? hit.suggestedWord.trim() : "";
+        let suggestedMeaning = typeof hit.suggestedMeaning === "string" ? hit.suggestedMeaning.trim() : "";
+        let reason = typeof hit.reason === "string" ? hit.reason.trim().slice(0, 80) : "";
+
+        // Clear redundant suggestion equal to current input.
+        if (suggestedWord && suggestedWord.toLowerCase() === input.word.toLowerCase()) {
+          suggestedWord = "";
+        }
+        if (suggestedMeaning && input.meaning && suggestedMeaning === input.meaning) {
+          suggestedMeaning = "";
+        }
+        if (status === "ok") {
+          suggestedWord = "";
+          suggestedMeaning = "";
+          reason = "";
+        } else if (status === "typo" && !suggestedWord && !reason) {
+          status = "uncertain";
+          reason = "模型标记异常但未给出建议词，请人工确认";
+        } else if (status === "meaning_mismatch" && !suggestedWord && !suggestedMeaning && !reason) {
+          status = "uncertain";
+          reason = "释义可能不匹配，请人工确认";
+        } else if (!reason) {
+          reason =
+            status === "typo"
+              ? "疑似拼写有误"
+              : status === "meaning_mismatch"
+                ? "单词与释义可能不匹配"
+                : "请对照原词人工确认";
+        }
+
+        return {
+          word: input.word,
+          status,
+          suggestedWord,
+          suggestedMeaning,
+          reason
+        };
+      });
+
+      return { items: normalized };
     },
 
     async enrichWords({ words }) {
