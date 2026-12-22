@@ -48,6 +48,52 @@
     }
   ];
 
+  const VISION_PRESETS = [
+    {
+      id: "zhipu-vision",
+      name: "智谱 GLM-4V-Flash（免费）",
+      baseUrl: "https://open.bigmodel.cn/api/paas/v4",
+      model: "glm-4v-flash",
+      note: "长期免费，国内直连"
+    },
+    {
+      id: "openrouter-free",
+      name: "OpenRouter Free（免费）",
+      baseUrl: "https://openrouter.ai/api/v1",
+      model: "openrouter/free",
+      note: "自动路由可用免费视觉模型"
+    },
+    {
+      id: "gemini-vision",
+      name: "Gemini Flash（免费层）",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+      model: "gemini-3.5-flash-lite",
+      note: "需海外网络，以控制台模型为准"
+    },
+    {
+      id: "deepseek-vision",
+      name: "DeepSeek Flash（现有 Key）",
+      baseUrl: "https://api.deepseek.com/v1",
+      model: "deepseek-flash",
+      note: "复用现有 Key，按量计费非免费"
+    }
+  ];
+
+  function resolveVisionConfig() {
+    const s = EL.Store.getState().settings || {};
+    const mainBase = String(s.apiBaseUrl || "https://api.openai.com/v1").trim().replace(/\/+$/, "");
+    const visBase = String(s.visionBaseUrl || "").trim().replace(/\/+$/, "");
+    const visModel = String(s.visionModel || "").trim();
+    const visKey = String(s.visionApiKey || "").trim();
+    const sameHost = !visBase || visBase.toLowerCase() === mainBase.toLowerCase();
+    return {
+      apiBaseUrl: visBase || mainBase,
+      model: visModel || String(s.model || "gpt-4o-mini").trim(),
+      // Never leak main apiKey to a different vision host if visionApiKey was left blank.
+      apiKey: visKey || (sameHost ? String(s.apiKey || "").trim() : "")
+    };
+  }
+
   function resolveEndpoint(baseUrl) {
     const clean = String(baseUrl || "https://api.openai.com/v1").trim().replace(/\/+$/, "");
     if (!clean) return "https://api.openai.com/v1/chat/completions";
@@ -137,11 +183,15 @@
     throw new Error("无法从模型回复中解析有效 JSON");
   }
 
-  async function rawChatCompletion({ baseUrl, apiKey, model, messages, temperature, maxTokens, timeoutMs }) {
+  async function rawChatCompletion({ baseUrl, apiKey, model, messages, temperature, maxTokens, timeoutMs, isVision }) {
     const endpoint = resolveEndpoint(baseUrl);
     const isLocal = /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(endpoint);
     if (!apiKey && !isLocal) {
-      const err = new Error("尚未配置 API Key，请先在「记忆与设置」中填写。");
+      const err = new Error(
+        isVision
+          ? "尚未配置识图 API Key，请在「设置 → 识图模型」填写，或改用「贴词录入」。"
+          : "尚未配置 API Key，请先在「设置」中填写。"
+      );
       err.code = "CONFIG_MISSING";
       throw err;
     }
@@ -186,6 +236,17 @@
 
     if (!res.ok) {
       const apiMsg = (data && data.error && (data.error.message || data.error)) || rawBody.slice(0, 180);
+      if (
+        isVision &&
+        (res.status === 400 || res.status === 415 || res.status === 422) &&
+        /image|vision|multimodal|content|array|unsupported|media|modal/i.test(String(apiMsg))
+      ) {
+        const err = new Error(
+          `当前识图模型不支持图片输入 (${res.status})，请在「设置 → 识图模型」切换免费视觉模型（如智谱 glm-4v-flash），或先使用「贴词录入」。`
+        );
+        err.code = "VISION_UNSUPPORTED";
+        throw err;
+      }
       if (res.status === 401 || res.status === 403) {
         throw new Error(`鉴权失败 (${res.status})：API Key 无效或权限不足。${apiMsg}`);
       }
@@ -254,6 +315,7 @@
 
   EL.LLM = {
     API_PRESETS,
+    VISION_PRESETS,
     resolveEndpoint,
     extractJSON,
     chatJSON,
@@ -319,6 +381,140 @@
       return validWords;
     },
 
+    async extractWordsFromImage({ imageDataUrl, scanMode, existingWords }) {
+      const url = String(imageDataUrl || "").trim();
+      if (!/^data:image\/(jpeg|jpg|png|webp|gif);base64,/i.test(url)) {
+        throw new Error("图片数据格式无效，请重新拍照或选择图片");
+      }
+      const visCfg = resolveVisionConfig();
+      const modeRule =
+        scanMode === "marked"
+          ? "ONLY extract English words or short phrases that are visibly circled, underlined, boxed, or highlighted by the user."
+          : "Extract practical English vocabulary words or short phrases visible in the image (skip page numbers, standalone articles/pronouns/basic prepositions like the, a, is, in, of, and noise).";
+      const existingList = Array.isArray(existingWords)
+        ? existingWords.map((w) => String(w || "").trim()).filter(Boolean).slice(0, 80)
+        : [];
+
+      const systemPrompt = [
+        "You read English vocabulary from photos (textbooks, handwritten notes, printed word lists, screenshots).",
+        "Return ONLY valid JSON matching this schema:",
+        '{"words":[{"word":"English word or phrase","pos":"v./n./adj./adv.","meaning":"简洁中文释义(若图上无中文则按常见义补全)"}]}',
+        "Rules:",
+        "- Keep base/dictionary spelling accurately; fix obvious OCR truncation only when certain.",
+        "- Do not invent words not present in the image.",
+        "- Keep at most 40 unique words/phrases."
+      ].join("\n");
+
+      const userText = [
+        modeRule,
+        existingList.length ? `Note: these words are already in the learner's wordbook (still include if clearly targeted, do not duplicate): ${existingList.join(", ")}` : ""
+      ]
+        .filter(Boolean)
+        .join("\n");
+
+      const raw = await rawChatCompletion({
+        baseUrl: visCfg.apiBaseUrl,
+        apiKey: visCfg.apiKey,
+        model: visCfg.model,
+        messages: [
+          { role: "system", content: systemPrompt },
+          {
+            role: "user",
+            content: [
+              { type: "text", text: userText },
+              { type: "image_url", image_url: { url } }
+            ]
+          }
+        ],
+        temperature: 0.2,
+        maxTokens: 1800,
+        timeoutMs: 60000,
+        isVision: true
+      });
+
+      const parsed = extractJSON(raw);
+      if (!parsed || !Array.isArray(parsed.words)) {
+        throw new Error("识图模型未返回有效的单词列表");
+      }
+      const seen = new Set();
+      const cleaned = [];
+      for (let i = 0; i < parsed.words.length; i += 1) {
+        const item = parsed.words[i];
+        const word = item && typeof item.word === "string" ? item.word.trim() : "";
+        if (!word || word.length > 64) continue;
+        const key = word.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        cleaned.push({
+          word,
+          pos: item && typeof item.pos === "string" ? item.pos.trim() : "",
+          meaning: item && typeof item.meaning === "string" ? item.meaning.trim() : ""
+        });
+      }
+      if (!cleaned.length) {
+        throw new Error("未从图片中识别到英文单词，请确保文字清晰后重拍，或改用「贴词录入」。");
+      }
+      const truncated = cleaned.length > 40;
+      return {
+        words: cleaned.slice(0, 40),
+        truncated
+      };
+    },
+
+    async enrichWords({ words }) {
+      const list = Array.isArray(words) ? words : [];
+      const cleanList = list
+        .map((w) => {
+          if (typeof w === "string") return { word: w.trim(), pos: "", meaning: "" };
+          return {
+            word: w && typeof w.word === "string" ? w.word.trim() : "",
+            pos: w && typeof w.pos === "string" ? w.pos.trim() : "",
+            meaning: w && typeof w.meaning === "string" ? w.meaning.trim() : ""
+          };
+        })
+        .filter((w) => w.word.length > 0)
+        .slice(0, 15);
+      if (!cleanList.length) {
+        throw new Error("缺少需要补全的单词列表");
+      }
+
+      const learnerCtx = EL.Adaptive.buildLearnerContext();
+      const systemPrompt = [
+        "You fill concise English learning card details for the exact words given by the user.",
+        "Return ONLY valid JSON matching this schema:",
+        '{"words":[{"word":"exact input word","ukIpa":"/ipa/","usIpa":"/ipa/","pos":"v./n./adj./adv.","meaning":"简洁准确中文释义","collocations":["collocation 1","collocation 2"],"example":"Natural everyday English sentence.","exampleZh":"自然中文口语翻译","tip":"直白的记忆提示(中文,<=25字)","cefr":"A1|A2|B1|B2|C1|C2"}]}',
+        "Rules: keep every input word unchanged; assign an honest CEFR level based on real usage frequency."
+      ].join("\n");
+
+      const promptLines = cleanList.map((w) =>
+        w.meaning ? `- ${w.word} (${w.pos || ""} ${w.meaning})` : `- ${w.word}`
+      );
+      const userPrompt = [
+        learnerCtx,
+        "Fill learning card details for these words:",
+        ...promptLines
+      ].join("\n");
+
+      const maxTokens = Math.min(3200, Math.max(1200, cleanList.length * 240));
+      const res = await chatJSON({ systemPrompt, userPrompt, temperature: 0.4, maxTokens });
+      if (!res || !Array.isArray(res.words) || !res.words.length) {
+        throw new Error("模型未返回有效的单词补全详情");
+      }
+      const valid = res.words.filter(
+        (item) =>
+          item &&
+          typeof item === "object" &&
+          typeof item.word === "string" &&
+          item.word.trim().length > 0 &&
+          typeof item.meaning === "string" &&
+          item.meaning.trim().length > 0
+      );
+      if (!valid.length) {
+        throw new Error("单词补全结果缺少有效的 word / meaning 字段");
+      }
+      return valid;
+    },
+
     async generateContextQuiz({ wordObj }) {
       const learnerCtx = EL.Adaptive.buildLearnerContext();
       const systemPrompt = [
@@ -348,10 +544,12 @@
       return res;
     },
 
-    async generateArticle({ targetWords, style }) {
+    async generateArticle({ targetWords, style, partIndex, partTotal, avoidTopicHint }) {
       const learnerCtx = EL.Adaptive.buildLearnerContext();
       const wordsStr = (targetWords || []).join(", ");
-      const cleanStyle = String(style || "趣味故事").trim();
+      const cleanStyle = String(style || "日常故事").trim();
+      const pTotal = Number(partTotal) > 1 ? Math.round(Number(partTotal)) : 1;
+      const pIdx = Number(partIndex) >= 1 ? Math.round(Number(partIndex)) : 1;
 
       const systemPrompt = [
         "You write concise, natural short English passages using ALL target words naturally.",
@@ -359,14 +557,16 @@
         '{"title":"Short Natural English Title","content":"130-220 word natural English passage using every target word in context (inflections allowed).","translation":"自然流畅的中文翻译"}'
       ].join("\n");
 
-      const userPrompt = [
+      const userPromptLines = [
         learnerCtx,
         `Style: ${cleanStyle}`,
-        `Must naturally include these target words: ${wordsStr}`,
+        pTotal > 1 ? `Series position: Passage ${pIdx} of ${pTotal}. Use a distinct everyday setting/topic.` : "",
+        avoidTopicHint ? `Avoid repeating previous passage topics/titles: ${String(avoidTopicHint).trim()}` : "",
+        `MANDATORY: Every single one of these target words MUST appear naturally in the English content (inflections allowed): ${wordsStr}`,
         "Avoid generic AI clichés such as 'in today's fast-paced world', 'delve into', 'a testament to', or overly dramatic openings. Write like a real short note, email, or everyday story."
-      ].join("\n");
+      ].filter(Boolean);
 
-      const res = await chatJSON({ systemPrompt, userPrompt, temperature: 0.75, maxTokens: 1400 });
+      const res = await chatJSON({ systemPrompt, userPrompt: userPromptLines.join("\n"), temperature: 0.72, maxTokens: 1500 });
       if (!res || typeof res.content !== "string" || !res.content.trim()) {
         throw new Error("模型未能生成短文内容");
       }

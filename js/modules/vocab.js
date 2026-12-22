@@ -5,22 +5,35 @@
 
   const ARTICLE_STYLES = ["日常故事", "对话", "工作邮件", "简讯"];
   const SESSION_LS_KEY = "wordnote_active_session_v1";
-  const LEARN_GOAL_PRESETS = [15, 20, 30, 50];
-  const LEARN_GOAL_MIN = 5;
-  const LEARN_GOAL_MAX = 60;
-  const LEARN_BATCH_SIZE = 10;
+  const PHOTO_MAX_BYTES = 15 * 1024 * 1024;
+  const PHOTO_MAX_WORDS = 36;
   const ICON_SPEAKER =
     '<svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>';
 
   let rootEl = null;
   let activeSubTab = "learn";
 
-  // Shared flashcard session state (learn & review)
+  // Photo / Paste capture & confirmation state (in-memory only; images are never persisted)
+  let scanStep = "entry"; // "entry" | "paste" | "confirm"
+  let scanMode = "all"; // "all" | "marked"
+  let scanSource = "photo"; // "photo" | "manual"
+  let scanPreviewUrl = "";
+  let scanItems = []; // [{ id, word, pos, meaning, checked, inWordbook }]
+  let scanTruncated = false;
+  let scanError = "";
+  let isScanningImage = false;
+  let pasteRawText = "";
+  let scanRunId = 0;
+  let pasteKeyHandler = null;
+
+  // Multi-article batch state
+  let activeBatch = null; // { batchId, source, wordKeys, groups, style, partStatuses, enriching, enrichDone, enrichError }
+  let batchRunId = 0;
+
+  // Shared flashcard session state (learn batch & review)
   let lastGeneratedKeys = [];
   let activeSession = null;
   let activeSessionRunId = 0;
-  let isLoadingFirstBatch = false;
-  let firstBatchError = "";
   let isSettlingSession = false;
   let flashcardKeyHandler = null;
 
@@ -33,7 +46,7 @@
   let dictKeyHandler = null;
 
   // Article state
-  let articleStyle = "趣味故事";
+  let articleStyle = "日常故事";
   let selectedArticleWords = [];
   let activeArticleId = null;
   let showTranslation = false;
@@ -48,10 +61,9 @@
     return /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(String(url || ""));
   }
 
-  function clampGoal(raw, fallback) {
-    const num = Math.round(Number(raw));
-    if (!Number.isFinite(num)) return fallback;
-    return Math.min(LEARN_GOAL_MAX, Math.max(LEARN_GOAL_MIN, num));
+  function getLatestBatchInfo() {
+    if (!activeBatch) return null;
+    return activeBatch;
   }
 
   function shuffleArray(arr) {
@@ -68,7 +80,7 @@
   function splitBatches(remaining, maxBatch) {
     const total = Math.max(0, Math.round(Number(remaining) || 0));
     if (total <= 0) return [];
-    const size = Math.max(2, maxBatch || LEARN_BATCH_SIZE);
+    const size = Math.max(2, maxBatch || 10);
     if (total <= size + 2) return [total];
     const batches = [];
     let left = total;
@@ -78,6 +90,160 @@
     }
     if (left > 0) batches.push(left);
     return batches;
+  }
+
+  function splitWordsIntoArticleGroups(words) {
+    const clean = [];
+    const seen = new Set();
+    (words || []).forEach((w) => {
+      const s = String(w || "").trim();
+      const k = s.toLowerCase();
+      if (!s || seen.has(k)) return;
+      seen.add(k);
+      clean.push(s);
+    });
+    if (!clean.length) return [];
+    const total = clean.length;
+    const groupCount = total <= 6 ? 1 : total <= 12 ? 2 : 3;
+    const groups = [];
+    const baseSize = Math.floor(total / groupCount);
+    const rem = total % groupCount;
+    let offset = 0;
+    for (let i = 0; i < groupCount; i += 1) {
+      const size = baseSize + (i < rem ? 1 : 0);
+      groups.push(clean.slice(offset, offset + size));
+      offset += size;
+    }
+    return groups;
+  }
+
+  function findMissingTargetWords(content, targetWords) {
+    const text = String(content || "");
+    const missing = [];
+    (targetWords || []).forEach((raw) => {
+      const word = String(raw || "").trim();
+      if (!word) return;
+      const branches = buildInflectionBranches(word.toLowerCase());
+      const re = new RegExp(`\\b(?:${branches.join("|")})\\b`, "i");
+      if (!re.test(text)) missing.push(word);
+    });
+    return missing;
+  }
+
+  function parsePastedWordText(rawText) {
+    const text = String(rawText || "").replace(/\r\n/g, "\n").trim();
+    if (!text) return [];
+    const lines = text.split("\n");
+    const items = [];
+    const seen = new Set();
+    const pushWord = (wordRaw, meaningRaw) => {
+      const w = String(wordRaw || "").trim().replace(/^[-*•\d.)、\s]+/, "").replace(/[.,;:!?'"()[\]]+$/, "").trim();
+      if (!w || !/[a-zA-Z]/.test(w) || w.length > 64) return;
+      const key = w.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      items.push({
+        id: "sc_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6) + "_" + items.length,
+        word: w,
+        pos: "",
+        meaning: String(meaningRaw || "").trim().slice(0, 60),
+        checked: true,
+        inWordbook: Boolean(EL.Store.getWord(key))
+      });
+    };
+
+    lines.forEach((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+      const kv = trimmed.match(/^([a-zA-Z][a-zA-Z0-9\s'\-]{0,48}?)\s*(?:[:：\-—\t]|\s{1,})\s*([^\x00-\x7F].*)$/);
+      if (kv) {
+        pushWord(kv[1], kv[2]);
+        return;
+      }
+      const parts = trimmed.split(/[,，;；、|]+/);
+      parts.forEach((part) => {
+        const clean = part.trim();
+        if (!clean) return;
+        const spaceWords = clean.split(/\s+/);
+        if (parts.length === 1 && spaceWords.length >= 4 && spaceWords.every((t) => /^[a-zA-Z'\-]+$/.test(t))) {
+          spaceWords.forEach((t) => pushWord(t, ""));
+        } else {
+          pushWord(clean, "");
+        }
+      });
+    });
+    return items.slice(0, 40);
+  }
+
+  function compressImageToDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      if (!file || !/^image\//i.test(file.type || "")) {
+        reject(new Error("请选择有效的图片文件（JPG / PNG / WebP）"));
+        return;
+      }
+      if (file.size > PHOTO_MAX_BYTES) {
+        reject(new Error("图片超过 15MB，请裁切或换一张清晰小图"));
+        return;
+      }
+      const encodeCanvas = (imgSource, srcW, srcH, maxSide, quality) => {
+        const scale = Math.min(1, maxSide / Math.max(srcW, srcH, 1));
+        const w = Math.max(1, Math.round(srcW * scale));
+        const h = Math.max(1, Math.round(srcH * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) throw new Error("当前浏览器不支持图片压缩");
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(imgSource, 0, 0, w, h);
+        return { dataUrl: canvas.toDataURL("image/jpeg", quality), width: w, height: h };
+      };
+      const finish = (imgSource, srcW, srcH) => {
+        try {
+          let out = encodeCanvas(imgSource, srcW, srcH, 1440, 0.8);
+          if (out.dataUrl.length > 1100000) {
+            out = encodeCanvas(imgSource, srcW, srcH, 1120, 0.65);
+          }
+          const approxKB = Math.round((out.dataUrl.length * 0.75) / 1024);
+          resolve({ dataUrl: out.dataUrl, width: out.width, height: out.height, approxKB });
+        } catch (err) {
+          reject(err);
+        }
+      };
+
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error("读取图片失败，请重试"));
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = () => reject(new Error("无法解析该图片，请换一张 JPG/PNG 图片"));
+        img.onload = () => finish(img, img.naturalWidth || img.width, img.naturalHeight || img.height);
+        img.src = String(reader.result || "");
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function getVisionStatusInfo() {
+    const s = EL.Store.getState().settings || {};
+    const mainBase = String(s.apiBaseUrl || "https://api.openai.com/v1").trim().replace(/\/+$/, "");
+    const visBase = String(s.visionBaseUrl || "").trim().replace(/\/+$/, "");
+    const visModel = String(s.visionModel || "").trim();
+    const visKey = String(s.visionApiKey || "").trim();
+    const sameHost = !visBase || visBase.toLowerCase() === mainBase.toLowerCase();
+    const activeBase = visBase || mainBase;
+    const activeModel = visModel || String(s.model || "gpt-4o-mini").trim();
+    const activeKey = visKey || (sameHost ? String(s.apiKey || "").trim() : "");
+    const isCustom = Boolean(visBase || visModel || visKey);
+    const missingKey = !activeKey && !isLocalApiUrl(activeBase);
+    return { activeBase, activeModel, isCustom, missingKey };
+  }
+
+  function cleanupPasteListener() {
+    if (pasteKeyHandler) {
+      document.removeEventListener("paste", pasteKeyHandler);
+      pasteKeyHandler = null;
+    }
   }
 
   function sanitizeWordForSession(item) {
@@ -100,8 +266,10 @@
       example: String(item.example || "").trim(),
       exampleZh: String(item.exampleZh || "").trim(),
       tip: String(item.tip || "").trim(),
-      cefr: String(item.cefr || "B1").trim(),
-      topic: String(item.topic || "综合日常").trim()
+      cefr: String(item.cefr || "").trim(),
+      topic: String(item.topic || "拍照采集").trim(),
+      source: item.source === "photo" || item.source === "manual" || item.source === "ai" ? item.source : "ai",
+      batchId: String(item.batchId || "").trim()
     };
   }
 
@@ -136,7 +304,7 @@
         kind: parsed.kind,
         isFreePractice: Boolean(parsed.isFreePractice),
         targetCount: Math.max(words.length, Math.round(Number(parsed.targetCount) || words.length)),
-        batchSize: LEARN_BATCH_SIZE,
+        batchSize: 10,
         loadingBatch: false,
         batchError: "",
         words,
@@ -165,7 +333,7 @@
         kind: session.kind,
         isFreePractice: Boolean(session.isFreePractice),
         targetCount: session.targetCount,
-        batchSize: session.batchSize || LEARN_BATCH_SIZE,
+        batchSize: session.batchSize || 10,
         words: session.words,
         queue: session.queue,
         records: session.records,
@@ -277,6 +445,13 @@
         if (activeSession.queue.length !== beforeLen) {
           saveSessionToStorage(activeSession);
         }
+      }
+    }
+
+    if (activeBatch && Array.isArray(activeBatch.wordKeys)) {
+      activeBatch.wordKeys = activeBatch.wordKeys.filter((k) => Boolean(EL.Store.getWord(k)));
+      if (!activeBatch.wordKeys.length && !activeBatch.partStatuses.some((p) => p.status === "loading")) {
+        activeBatch = null;
       }
     }
 
@@ -410,7 +585,7 @@
       kind,
       isFreePractice: Boolean(isFreePractice),
       targetCount: Math.max(cleanWords.length, Math.round(Number(targetCount) || cleanWords.length)),
-      batchSize: LEARN_BATCH_SIZE,
+      batchSize: 10,
       loadingBatch: false,
       batchError: "",
       words: cleanWords,
@@ -463,136 +638,352 @@
     if (barEl) {
       barEl.style.width = `${Math.min(100, Math.round((stats.passed / total) * 100))}%`;
     }
-    const batchEl = rootEl.querySelector("#fc-batch-status");
-    if (batchEl) {
-      if (session.batchError) {
-        batchEl.innerHTML = `<div class="fc-batch-error"><span>后续批次加载失败：${EL.escapeHtml(session.batchError)}</span><button type="button" class="btn btn-sm btn-soft" id="btn-fc-retry-batch">重试加载</button></div>`;
-        const retryBtn = batchEl.querySelector("#btn-fc-retry-batch");
-        if (retryBtn) {
-          retryBtn.addEventListener("click", () => {
-            if (activeSession && !activeSession.loadingBatch) {
-              loadRemainingBatches(activeSession, ++activeSessionRunId);
-            }
-          });
-        }
-      } else if (session.loadingBatch) {
-        batchEl.innerHTML = `<span class="hint">正在准备剩余单词（已就绪 ${session.words.length} / ${session.targetCount}）</span>`;
-      } else {
-        batchEl.innerHTML = "";
-      }
-    }
   }
 
-  async function loadRemainingBatches(session, runId) {
-    if (!session || session.kind !== "learn" || session.settledSummary) return;
-    const remaining = session.targetCount - session.words.length;
-    if (remaining <= 0) {
-      session.loadingBatch = false;
-      session.batchError = "";
-      updateBatchStatusDom(session);
+  function updateBatchArticleDom() {
+    if (!rootEl || activeSubTab !== "article") return;
+    renderCurrent();
+  }
+
+  function mergeEnrichedIntoWord(existing, enriched) {
+    if (!existing || !enriched) return existing;
+    const pick = (cur, next) => {
+      const c = String(cur || "").trim();
+      const n = String(next || "").trim();
+      return c || n;
+    };
+    return Object.assign({}, existing, {
+      ukIpa: pick(existing.ukIpa, enriched.ukIpa),
+      usIpa: pick(existing.usIpa, enriched.usIpa),
+      pos: pick(existing.pos, enriched.pos),
+      meaning: pick(existing.meaning, enriched.meaning),
+      collocations:
+        Array.isArray(existing.collocations) && existing.collocations.length
+          ? existing.collocations
+          : Array.isArray(enriched.collocations)
+            ? enriched.collocations.slice(0, 4).map((c) => String(c || "").trim()).filter(Boolean)
+            : [],
+      example: pick(existing.example, enriched.example),
+      exampleZh: pick(existing.exampleZh, enriched.exampleZh),
+      tip: pick(existing.tip, enriched.tip),
+      cefr: pick(existing.cefr, enriched.cefr),
+      updatedAt: Date.now()
+    });
+  }
+
+  async function runBatchEnrich(batch, runId) {
+    if (!batch || !batch.wordKeys.length) return;
+    const toEnrich = batch.wordKeys
+      .map((k) => EL.Store.getWord(k))
+      .filter((w) => w && (!w.example || !w.usIpa || !w.meaning || !w.cefr));
+    if (!toEnrich.length) {
+      batch.enriching = false;
+      batch.enrichDone = true;
+      batch.enrichError = "";
       return;
     }
 
-    session.loadingBatch = true;
-    session.batchError = "";
-    updateBatchStatusDom(session);
+    batch.enriching = true;
+    batch.enrichError = "";
+    batch.enrichDone = false;
+    const chunkSizes = splitBatches(toEnrich.length, 10);
+    let offset = 0;
 
-    const chunks = splitBatches(remaining, LEARN_BATCH_SIZE);
     try {
-      for (let i = 0; i < chunks.length; i += 1) {
-        if (runId !== activeSessionRunId || activeSession !== session || session.settledSummary) return;
-        const exclude = session.words.map((w) => w.word).slice(-80);
-        const generated = await EL.LLM.generateWords({
-          count: chunks[i],
-          extraExcludeWords: exclude
+      for (let i = 0; i < chunkSizes.length; i += 1) {
+        if (runId !== batchRunId || activeBatch !== batch) return;
+        const slice = toEnrich.slice(offset, offset + chunkSizes[i]);
+        offset += chunkSizes[i];
+        const enrichedList = await EL.LLM.enrichWords({
+          words: slice.map((w) => ({ word: w.word, pos: w.pos, meaning: w.meaning }))
         });
-        if (runId !== activeSessionRunId || activeSession !== session || session.settledSummary) return;
-        const wasWaiting = !session.currentKey && !session.queue.length;
-        const added = appendWordsToSession(session, generated);
-        if (added === 0) {
-          throw new Error("未获取到新的不重复单词");
+        if (runId !== batchRunId || activeBatch !== batch) return;
+        const byKey = new Map();
+        enrichedList.forEach((e) => {
+          if (e && e.word) byKey.set(String(e.word).trim().toLowerCase(), e);
+        });
+        for (let j = 0; j < slice.length; j += 1) {
+          const orig = EL.Store.getWord(slice[j].key);
+          const match = byKey.get(slice[j].key);
+          if (orig && match) {
+            await EL.Store.upsertWord(mergeEnrichedIntoWord(orig, match), { deferSave: true });
+            // Keep active flashcard session updated smoothly if user already launched it
+            if (activeSession && activeSession.kind === "learn" && !activeSession.settledSummary) {
+              const sWord = activeSession.words.find((sw) => sw.key === orig.key);
+              const updated = EL.Store.getWord(orig.key);
+              if (sWord && updated) {
+                Object.assign(sWord, sanitizeWordForSession(updated));
+              }
+            }
+          }
         }
-        saveSessionToStorage(session);
-        if (wasWaiting) {
-          prepareCurrentCard(session);
-          renderCurrent();
-        } else {
-          updateBatchStatusDom(session);
-        }
+        await EL.Store.save();
       }
-      if (runId !== activeSessionRunId || activeSession !== session || session.settledSummary) return;
-      if (session.words.length < session.targetCount) {
-        session.targetCount = session.words.length;
+      if (runId !== batchRunId || activeBatch !== batch) return;
+      batch.enriching = false;
+      batch.enrichDone = true;
+      batch.enrichError = "";
+      if (activeSession && activeSession.kind === "learn" && !activeSession.settledSummary) {
+        saveSessionToStorage(activeSession);
       }
-      session.loadingBatch = false;
-      session.batchError = "";
-      saveSessionToStorage(session);
-      if (!session.currentKey && !session.queue.length) {
-        renderCurrent();
-      } else {
-        updateBatchStatusDom(session);
-      }
+      updateBatchArticleDom();
     } catch (err) {
-      if (runId !== activeSessionRunId || activeSession !== session || session.settledSummary) return;
-      session.loadingBatch = false;
-      session.batchError = (err && err.message) || "加载失败";
-      saveSessionToStorage(session);
-      if (!session.currentKey && !session.queue.length) {
+      if (runId !== batchRunId || activeBatch !== batch) return;
+      batch.enriching = false;
+      batch.enrichError = (err && err.message) || "词卡详情补全失败";
+      updateBatchArticleDom();
+    }
+  }
+
+  async function generateSingleBatchPart(batch, partIdx, runId) {
+    const groupWords = batch.groups[partIdx];
+    const partState = batch.partStatuses[partIdx];
+    if (!groupWords || !partState) return;
+
+    partState.status = "loading";
+    partState.error = "";
+    updateBatchArticleDom();
+
+    const prevTitles = [];
+    const articles = EL.Store.getState().articles || [];
+    for (let i = 0; i < batch.partStatuses.length; i += 1) {
+      if (i === partIdx) continue;
+      const aid = batch.partStatuses[i].articleId;
+      const art = aid ? articles.find((a) => a.id === aid) : null;
+      if (art && art.title) prevTitles.push(art.title);
+    }
+
+    try {
+      const generated = await EL.LLM.generateArticle({
+        targetWords: groupWords,
+        style: batch.style || articleStyle,
+        partIndex: partIdx + 1,
+        partTotal: batch.groups.length,
+        avoidTopicHint: prevTitles.join("; ")
+      });
+      if (runId !== batchRunId || activeBatch !== batch) return;
+      const missingWords = findMissingTargetWords(generated.content, groupWords);
+      const oldArticleId = partState.articleId;
+      const saved = await EL.Store.addArticle({
+        title: generated.title || `Part ${partIdx + 1} Reading`,
+        style: batch.style || articleStyle,
+        targetWords: groupWords.slice(),
+        content: generated.content,
+        translation: generated.translation || "",
+        sourceBatchId: batch.batchId,
+        partIndex: partIdx + 1,
+        partTotal: batch.groups.length,
+        missingWords,
+        grammarPoints: []
+      });
+      if (oldArticleId) {
+        await EL.Store.deleteArticle(oldArticleId);
+      }
+      partState.status = "done";
+      partState.articleId = saved.id;
+      partState.error = "";
+      if (partIdx === 0 || !activeArticleId || activeArticleId === oldArticleId) {
+        activeArticleId = saved.id;
+        showTranslation = false;
+      }
+      updateBatchArticleDom();
+    } catch (err) {
+      if (runId !== batchRunId || activeBatch !== batch) return;
+      partState.status = "error";
+      partState.error = (err && err.message) || "生成失败";
+      updateBatchArticleDom();
+    }
+  }
+
+  async function runBatchArticles(batch, runId) {
+    for (let i = 0; i < batch.groups.length; i += 1) {
+      if (runId !== batchRunId || activeBatch !== batch) return;
+      if (batch.partStatuses[i].status === "done") continue;
+      await generateSingleBatchPart(batch, i, runId);
+    }
+  }
+
+  async function handlePhotoFile(file) {
+    if (isScanningImage || !file) return;
+    const myRun = ++scanRunId;
+    isScanningImage = true;
+    scanError = "";
+    scanSource = "photo";
+    scanPreviewUrl = "";
+    renderCurrent();
+
+    try {
+      const compressed = await compressImageToDataUrl(file);
+      if (myRun !== scanRunId) return;
+      scanPreviewUrl = compressed.dataUrl;
+      const existing = EL.Store.getAllWords().map((w) => w.word).slice(0, 80);
+      const res = await EL.LLM.extractWordsFromImage({
+        imageDataUrl: compressed.dataUrl,
+        scanMode,
+        existingWords: existing
+      });
+      if (myRun !== scanRunId) return;
+      scanTruncated = Boolean(res.truncated);
+      scanItems = res.words.map((item, idx) => ({
+        id: "sc_" + Date.now() + "_" + idx,
+        word: item.word,
+        pos: item.pos || "",
+        meaning: item.meaning || "",
+        checked: true,
+        inWordbook: Boolean(EL.Store.getWord(item.word))
+      }));
+      scanStep = "confirm";
+      scanError = "";
+    } catch (err) {
+      if (myRun !== scanRunId) return;
+      scanPreviewUrl = "";
+      scanError = (err && err.message) || "识别失败，请重试或改用「贴词录入」";
+      EL.App.toast(scanError, "danger");
+      scanStep = "entry";
+    } finally {
+      if (myRun === scanRunId) {
+        isScanningImage = false;
         renderCurrent();
-      } else {
-        updateBatchStatusDom(session);
       }
     }
   }
 
-  async function startNewLearnSession() {
-    if (isLoadingFirstBatch) return;
-    const saved = loadSavedSession();
-    if (saved && saved.kind !== "learn" && saved.queue.length > 0) {
-      if (!window.confirm("你有一组未结算的复习进度，开始今日学习会覆盖它，确定继续吗？")) return;
+  function handlePasteTextConfirm() {
+    const parsed = parsePastedWordText(pasteRawText);
+    if (!parsed.length) {
+      EL.App.toast("未解析到英文单词，请检查粘贴内容", "warn");
+      return;
+    }
+    scanSource = "manual";
+    scanPreviewUrl = "";
+    scanTruncated = false;
+    scanError = "";
+    scanItems = parsed;
+    scanStep = "confirm";
+    renderCurrent();
+  }
+
+  async function confirmScanAndGenerateArticles() {
+    const checked = scanItems
+      .filter((item) => item.checked && String(item.word || "").trim().length > 0)
+      .map((item) => ({
+        word: String(item.word).trim(),
+        pos: String(item.pos || "").trim(),
+        meaning: String(item.meaning || "").trim()
+      }));
+    if (!checked.length) {
+      EL.App.toast("请至少勾选 1 个单词", "warn");
+      return;
+    }
+    if (checked.length > PHOTO_MAX_WORDS) {
+      EL.App.toast(`单批最多支持 ${PHOTO_MAX_WORDS} 词，请取消部分勾选后分批学习`, "warn");
+      return;
     }
 
-    const goal = clampGoal(EL.Store.getState().settings.dailyNewGoal, 30);
-    const chunks = splitBatches(goal, LEARN_BATCH_SIZE);
-    const firstSize = chunks[0] || Math.min(goal, LEARN_BATCH_SIZE);
-    const runId = ++activeSessionRunId;
+    const dedup = [];
+    const seen = new Set();
+    checked.forEach((item) => {
+      const k = item.word.toLowerCase();
+      if (seen.has(k)) return;
+      seen.add(k);
+      dedup.push(item);
+    });
 
-    isLoadingFirstBatch = true;
-    firstBatchError = "";
-    activeSession = null;
-    clearSavedSession();
+    const batchId = "batch_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
+    const savedKeys = [];
+    const savedWords = [];
+    for (let i = 0; i < dedup.length; i += 1) {
+      const item = dedup[i];
+      const existing = EL.Store.getWord(item.word);
+      const rec = await EL.Store.upsertWord(
+        {
+          word: item.word,
+          pos: item.pos || (existing && existing.pos) || "",
+          meaning: item.meaning || (existing && existing.meaning) || "",
+          cefr: (existing && existing.cefr) || "",
+          topic: scanSource === "photo" ? "拍照采集" : "手动录入",
+          source: scanSource,
+          batchId,
+          status: "learning"
+        },
+        { deferSave: true }
+      );
+      if (rec) {
+        savedKeys.push(rec.key);
+        savedWords.push(rec.word);
+      }
+    }
+    await EL.Store.save();
+
+    // Release raw preview image from memory right after confirmation.
+    scanPreviewUrl = "";
+    scanItems = [];
+    scanTruncated = false;
+    scanError = "";
+    pasteRawText = "";
+    scanStep = "entry";
+
+    const groups = splitWordsIntoArticleGroups(savedWords);
+    const runId = ++batchRunId;
+    activeBatch = {
+      batchId,
+      source: scanSource,
+      wordKeys: savedKeys,
+      groups,
+      style: articleStyle,
+      partStatuses: groups.map(() => ({ status: "pending", articleId: "", error: "" })),
+      enriching: false,
+      enrichDone: false,
+      enrichError: ""
+    };
+    lastGeneratedKeys = savedKeys.slice();
+    selectedArticleWords = (groups[0] || []).slice();
+    activeArticleId = null;
+    showTranslation = false;
+    EL.Speech.stop();
+    cleanupFlashcardKeys();
+    cleanupPasteListener();
+    activeSubTab = "article";
     renderCurrent();
 
-    try {
-      const firstBatch = await EL.LLM.generateWords({ count: firstSize });
-      if (runId !== activeSessionRunId) return;
-      const cleanFirst = (firstBatch || []).map(sanitizeWordForSession).filter(Boolean);
-      if (!cleanFirst.length) {
-        throw new Error("未生成可用的新词，请重试");
-      }
-      const session = createSessionObject("learn", cleanFirst, goal, false);
-      activeSession = session;
-      isLoadingFirstBatch = false;
-      firstBatchError = "";
-      saveSessionToStorage(session);
-      renderCurrent();
+    // Run article generation pipeline & background card enrichment concurrently
+    runBatchArticles(activeBatch, runId);
+    runBatchEnrich(activeBatch, runId);
+  }
 
-      if (session.words.length < session.targetCount) {
-        loadRemainingBatches(session, runId);
-      }
-    } catch (err) {
-      if (runId !== activeSessionRunId) return;
-      isLoadingFirstBatch = false;
-      firstBatchError = (err && err.message) || "生成新词失败";
-      EL.App.toast(firstBatchError, "danger");
-      renderCurrent();
+  function startBatchFlashcard(batch) {
+    if (!batch || !batch.wordKeys.length) {
+      EL.App.toast("本批没有可背的单词", "warn");
+      return;
     }
+    const saved = loadSavedSession();
+    if (saved && saved.queue.length > 0) {
+      if (!window.confirm("你有一组未结算的闪卡进度，开启本批闪卡会覆盖它，确定继续吗？")) return;
+    }
+    const words = batch.wordKeys
+      .map((k) => {
+        const w = EL.Store.getWord(k);
+        if (!w) return null;
+        return Object.assign({}, w, { meaning: w.meaning || "待补全释义" });
+      })
+      .filter(Boolean);
+    if (!words.length) {
+      EL.App.toast("本批单词已从词库移除", "warn");
+      return;
+    }
+    activeSessionRunId += 1;
+    const session = createSessionObject("learn", words, words.length, false);
+    activeSession = session;
+    saveSessionToStorage(session);
+    EL.Speech.stop();
+    activeSubTab = "learn";
+    renderCurrent();
   }
 
   function startReviewSession(forceFreePractice, customKeys) {
     const saved = loadSavedSession();
     if (saved && saved.kind !== "review" && saved.queue.length > 0) {
-      if (!window.confirm("你有一组未结算的新词学习进度，开始复习会覆盖它，确定继续吗？")) return;
+      if (!window.confirm("你有一组未结算的学习进度，开始复习会覆盖它，确定继续吗？")) return;
     }
 
     let picked = [];
@@ -612,8 +1003,6 @@
     }
 
     activeSessionRunId += 1;
-    isLoadingFirstBatch = false;
-    firstBatchError = "";
     const session = createSessionObject("review", picked, picked.length, Boolean(forceFreePractice));
     activeSession = session;
     saveSessionToStorage(session);
@@ -626,16 +1015,11 @@
     if (!saved || saved.kind !== expectedKind) return;
     activeSessionRunId += 1;
     activeSession = saved;
-    isLoadingFirstBatch = false;
-    firstBatchError = "";
     if (!activeSession.currentKey && activeSession.queue.length > 0) {
       prepareCurrentCard(activeSession);
     }
     saveSessionToStorage(activeSession);
     renderCurrent();
-    if (activeSession.kind === "learn" && activeSession.words.length < activeSession.targetCount) {
-      loadRemainingBatches(activeSession, activeSessionRunId);
-    }
   }
 
   function discardSavedSession() {
@@ -646,8 +1030,6 @@
     }
     activeSessionRunId += 1;
     activeSession = null;
-    isLoadingFirstBatch = false;
-    firstBatchError = "";
     clearSavedSession();
     renderCurrent();
   }
@@ -772,10 +1154,16 @@
         const outcome = rec.firstTryCorrect && rec.passed ? "good" : !rec.firstTryCorrect && rec.passed ? "hard" : "again";
         let finalKey = wordObj.key;
         if (session.kind === "learn") {
-          const saved = await EL.Store.upsertWord(
-            Object.assign({}, wordObj, { topic: wordObj.topic || "综合日常", status: "learning" }),
-            { deferSave: true }
-          );
+          const existingInStore = EL.Store.getWord(wordObj.key);
+          const payloadWord = existingInStore
+            ? Object.assign({}, existingInStore, {
+                status: existingInStore.status || "learning"
+              })
+            : Object.assign({}, wordObj, {
+                topic: wordObj.topic || "拍照采集",
+                status: "learning"
+              });
+          const saved = await EL.Store.upsertWord(payloadWord, { deferSave: true });
           if (saved && saved.key) finalKey = saved.key;
         }
         await EL.Adaptive.recordVocabResult(finalKey, outcome, { isFreePractice: Boolean(session.isFreePractice) });
@@ -1055,58 +1443,172 @@
       return renderFlashcardView(activeSession);
     }
 
-    const settings = EL.Store.getState().settings;
-    const goal = clampGoal(settings.dailyNewGoal, 30);
-    const cefr = EL.Adaptive.scoreToCEFR(EL.Store.getState().profile.vocabScore);
-    const needsApi = !settings.apiKey && !isLocalApiUrl(settings.apiBaseUrl);
     const saved = loadSavedSession();
     const hasSavedLearn = saved && saved.kind === "learn" && saved.queue.length > 0;
+    const vis = getVisionStatusInfo();
 
-    if (isLoadingFirstBatch) {
+    if (isScanningImage) {
       return `
         <div class="card fc-entry">
           <div class="spinner" style="width:24px;height:24px;margin:0 auto 12px;"></div>
-          <h2 class="fc-entry-title">正在准备今日新词</h2>
-          <p class="hint">按当前 ${EL.escapeHtml(cefr.level)} 水平生成第 1 批，完成后立刻开背</p>
-          <button type="button" class="btn btn-ghost btn-sm" id="btn-fc-cancel-loading" style="margin-top:16px;">取消</button>
+          <h2 class="fc-entry-title">正在识别图片中的单词</h2>
+          <p class="hint">已压缩后发送至 ${EL.escapeHtml(vis.activeModel)}，原图不会保存</p>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-scan-cancel-loading" style="margin-top:16px;">取消</button>
         </div>
       `;
     }
 
-    return `
-      <div class="card fc-entry">
-        <div class="fc-entry-badge">
-          <span class="cefr-badge">当前 ${EL.escapeHtml(cefr.level)} (${cefr.score})</span>
-        </div>
-        <h2 class="fc-entry-title">今日学习</h2>
-        <p class="hint">按当前水平分批生成生词，答错会自动回炉</p>
-
-        <div class="fc-goal-wrap">
-          <span class="field-label">本次词数</span>
-          <div class="fc-goal-row">
-            ${LEARN_GOAL_PRESETS.map(
-              (n) => `<button type="button" class="chip ${goal === n ? "is-selected" : ""}" data-learn-goal="${n}">${n}</button>`
-            ).join("")}
-            <input id="learn-goal-input" class="input fc-goal-input" type="number" min="${LEARN_GOAL_MIN}" max="${LEARN_GOAL_MAX}" step="1" value="${goal}" aria-label="自定义词数" />
+    if (scanStep === "paste") {
+      return `
+        <div class="card photo-card">
+          <div class="card-title">
+            <span>贴词录入</span>
+            <button type="button" class="btn btn-sm btn-ghost" id="btn-scan-back-entry">返回</button>
           </div>
-          <span class="hint">建议 20–30 词，支持 ${LEARN_GOAL_MIN}–${LEARN_GOAL_MAX} 词</span>
+          <p class="hint" style="margin:0 0 10px;">
+            支持换行、逗号、空格分隔英文单词；每行也可以带上中文释义（如 <code>clarify 澄清</code>）。可用手机相册自带识图复制后粘到这里。
+          </p>
+          <textarea id="paste-words-input" class="textarea" rows="7" placeholder="clarify 澄清&#10;reschedule 改期&#10;hesitate, grab, appreciate">${EL.escapeHtml(pasteRawText)}</textarea>
+          <div class="row-between" style="margin-top:12px;">
+            <span class="hint">最多支持 ${PHOTO_MAX_WORDS} 词/批，解析后可继续增删勾选</span>
+            <button type="button" class="btn btn-primary" id="btn-paste-parse">解析词表</button>
+          </div>
         </div>
+      `;
+    }
 
+    if (scanStep === "confirm") {
+      const checkedCount = scanItems.filter((it) => it.checked && String(it.word || "").trim()).length;
+      const dupCount = scanItems.filter((it) => it.inWordbook).length;
+      const plannedArticles = checkedCount <= 0 ? 0 : checkedCount <= 6 ? 1 : checkedCount <= 12 ? 2 : 3;
+
+      return `
+        <div class="card photo-card">
+          <div class="card-title">
+            <span>确认单词（${checkedCount} / ${scanItems.length}）</span>
+            <button type="button" class="btn btn-sm btn-ghost" id="btn-scan-back-entry">重拍 / 取消</button>
+          </div>
+
+          <div class="scan-head-row">
+            ${
+              scanPreviewUrl
+                ? `<img src="${scanPreviewUrl}" alt="拍照预览" class="photo-preview-thumb" />`
+                : ""
+            }
+            <div class="scan-head-meta">
+              <div class="row">
+                <span class="tag">${scanSource === "photo" ? "拍照识别" : "贴词解析"}</span>
+                ${dupCount > 0 ? `<span class="tag tag-warn">词库已有 ${dupCount} 词</span>` : ""}
+              </div>
+              <div class="hint" style="margin-top:6px;">
+                ${
+                  checkedCount > PHOTO_MAX_WORDS
+                    ? `已选超过 ${PHOTO_MAX_WORDS} 词，请取消部分勾选再生成短文。`
+                    : plannedArticles > 0
+                      ? `确认后自动拆成 <strong>${plannedArticles}</strong> 篇短文全覆盖，并可接着闪卡背本批词。`
+                      : "请至少勾选 1 个单词。"
+                }
+              </div>
+              ${scanTruncated ? `<div class="hint" style="color:var(--warn);margin-top:4px;">图中词数较多，已截取前 40 词，请按需勾选。</div>` : ""}
+            </div>
+          </div>
+
+          <div class="row-between" style="margin:12px 0 8px;">
+            <div class="row">
+              <button type="button" class="btn btn-sm btn-ghost" id="btn-scan-select-all">全选</button>
+              <button type="button" class="btn btn-sm btn-ghost" id="btn-scan-select-none">全不选</button>
+            </div>
+            <span class="hint">可直接改错拼写或删掉杂词</span>
+          </div>
+
+          <div class="scan-list">
+            ${scanItems
+              .map(
+                (it) => `<div class="scan-row ${it.checked ? "" : "is-unchecked"}">
+                  <input type="checkbox" class="scan-check" data-scan-toggle="${EL.escapeHtml(it.id)}" ${it.checked ? "checked" : ""} aria-label="选中 ${EL.escapeHtml(it.word)}" />
+                  <input type="text" class="input scan-word-input" data-scan-word="${EL.escapeHtml(it.id)}" value="${EL.escapeHtml(it.word)}" placeholder="英文单词" />
+                  <input type="text" class="input scan-meaning-input" data-scan-meaning="${EL.escapeHtml(it.id)}" value="${EL.escapeHtml(it.meaning)}" placeholder="中文释义（可选）" />
+                  ${it.inWordbook ? `<span class="tag tag-warn scan-dup-tag">已有</span>` : ""}
+                  <button type="button" class="btn btn-sm btn-ghost scan-del-btn" data-scan-del="${EL.escapeHtml(it.id)}" aria-label="删除">×</button>
+                </div>`
+              )
+              .join("")}
+          </div>
+
+          <div class="scan-add-row">
+            <input type="text" id="scan-add-word" class="input" placeholder="手动补词（英文）" />
+            <input type="text" id="scan-add-meaning" class="input" placeholder="释义（可选）" />
+            <button type="button" class="btn btn-sm btn-soft" id="btn-scan-add">添加</button>
+          </div>
+
+          <div class="scan-confirm-footer">
+            <button type="button" class="btn btn-primary fc-start-btn" id="btn-scan-confirm" ${checkedCount === 0 || checkedCount > PHOTO_MAX_WORDS ? "disabled" : ""}>
+              确认并生成短文（拆 ${plannedArticles} 篇）
+            </button>
+          </div>
+        </div>
+      `;
+    }
+
+    const latestBatch = getLatestBatchInfo();
+    return `
+      <div class="card fc-entry photo-entry">
         ${
           hasSavedLearn
-            ? `<div class="fc-entry-actions">
-                <button type="button" class="btn btn-primary fc-start-btn" id="btn-resume-session">继续今日学习（还剩 ${saved.queue.length} 词）</button>
-                <button type="button" class="btn btn-ghost btn-sm" id="btn-discard-session">放弃并重开</button>
+            ? `<div class="banner" style="width:100%;margin-bottom:14px;text-align:left;">
+                <div>
+                  <strong>有一组未完成的闪卡</strong>
+                  <div class="hint">还剩 ${saved.queue.length} 词未通过</div>
+                </div>
+                <div class="row">
+                  <button type="button" class="btn btn-primary btn-sm" id="btn-resume-session">继续本批闪卡</button>
+                  <button type="button" class="btn btn-ghost btn-sm" id="btn-discard-session">放弃</button>
+                </div>
               </div>`
-            : `<div class="fc-entry-actions">
-                <button type="button" class="btn btn-primary fc-start-btn" id="btn-start-learn">今日学习</button>
-              </div>`
+            : ""
         }
 
-        ${firstBatchError ? `<div class="fc-entry-error">${EL.escapeHtml(firstBatchError)}</div>` : ""}
+        <h2 class="fc-entry-title">拍照识词</h2>
+        <p class="hint">拍下书页、笔记或单词表 → 确认词单 → 自动拆 2–3 篇短文全覆盖 → 闪卡背词</p>
+
+        <div class="scan-mode-row">
+          <button type="button" class="chip ${scanMode === "all" ? "is-selected" : ""}" data-scan-mode="all">全部生词</button>
+          <button type="button" class="chip ${scanMode === "marked" ? "is-selected" : ""}" data-scan-mode="marked">仅圈出/划线词</button>
+        </div>
+
+        <div id="photo-dropzone" class="photo-dropzone">
+          <input id="photo-camera-input" type="file" accept="image/*" capture="environment" hidden />
+          <input id="photo-file-input" type="file" accept="image/*" hidden />
+          <button type="button" class="btn btn-primary fc-start-btn" id="btn-photo-camera">拍照识词</button>
+          <div class="row" style="justify-content:center;margin-top:10px;">
+            <button type="button" class="btn btn-soft btn-sm" id="btn-photo-album">从相册选图</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-open-paste">贴词录入</button>
+          </div>
+          <div class="hint" style="margin-top:10px;">电脑端支持拖入图片或直接按 Ctrl+V 粘贴截图；原图仅用于本次识别，不保存不上云。</div>
+        </div>
+
+        ${scanError ? `<div class="fc-entry-error">${EL.escapeHtml(scanError)}</div>` : ""}
+
+        <div class="photo-channel-line">
+          <span class="hint">当前识图：${EL.escapeHtml(vis.activeModel)}${vis.isCustom ? "（独立配置）" : "（复用主接口）"}</span>
+          <button type="button" class="btn btn-sm btn-ghost" id="btn-go-settings-vision">配置识图模型</button>
+        </div>
+
         ${
-          needsApi
-            ? `<div class="hint" style="color:var(--warn);margin-top:12px;">尚未配置接口，可先到「设置」填写，或在首页载入示例词体验。</div>`
+          vis.missingKey
+            ? `<div class="hint" style="color:var(--warn);">尚未配置识图 API Key，可先去「设置」配置免费视觉模型（如智谱 glm-4v-flash），或先用「贴词录入」。</div>`
+            : ""
+        }
+
+        ${
+          latestBatch && latestBatch.wordKeys.length
+            ? `<div class="photo-recent-bar">
+                <span class="hint">上一批已导入 ${latestBatch.wordKeys.length} 词</span>
+                <div class="row">
+                  <button type="button" class="btn btn-sm btn-ghost" data-jump-subtab="article">看批次短文</button>
+                  <button type="button" class="btn btn-sm btn-soft" id="btn-batch-flashcard-from-learn">闪卡背这批词</button>
+                </div>
+              </div>`
             : ""
         }
       </div>
@@ -1166,7 +1668,6 @@
       !session ||
       session.settledSummary ||
       session.kind !== activeSubTab ||
-      isLoadingFirstBatch ||
       !session.currentKey
     ) {
       return;
@@ -1456,16 +1957,97 @@
     return out;
   }
 
+  function renderBatchArticleBanner(articles) {
+    if (!activeBatch || !activeBatch.groups.length) return "";
+    const batch = activeBatch;
+    const totalWords = batch.wordKeys.length;
+    const srcLabel = batch.source === "photo" ? "拍照批次" : "贴词批次";
+
+    const tabsHtml = batch.groups
+      .map((grp, idx) => {
+        const ps = batch.partStatuses[idx] || { status: "pending", articleId: "", error: "" };
+        const art = ps.articleId ? articles.find((a) => a.id === ps.articleId) : null;
+        const isCurrent = Boolean(art && art.id === activeArticleId);
+        let badge = "";
+        if (ps.status === "loading" || ps.status === "pending") badge = "生成中";
+        else if (ps.status === "error") badge = "失败";
+        else if (art && Array.isArray(art.missingWords) && art.missingWords.length > 0) badge = `漏 ${art.missingWords.length} 词`;
+        else badge = `${grp.length} 词`;
+        return `<button type="button" class="chip ${isCurrent ? "is-selected" : ""}" data-batch-part="${idx}">第 ${idx + 1} 篇 · ${badge}</button>`;
+      })
+      .join("");
+
+    const errorParts = batch.partStatuses
+      .map((ps, idx) => (ps.status === "error" ? { idx, err: ps.error } : null))
+      .filter(Boolean);
+
+    return `
+      <div class="card batch-article-card">
+        <div class="row-between">
+          <div>
+            <strong>${srcLabel} · 共 ${totalWords} 词 · 拆成 ${batch.groups.length} 篇</strong>
+            <div class="hint">
+              ${
+                batch.enriching
+                  ? "正在后台补全音标、搭配与例句..."
+                  : batch.enrichError
+                    ? `详情补全失败：${EL.escapeHtml(batch.enrichError)}`
+                    : batch.enrichDone
+                      ? "词卡音标与例句已补全，读完即可闪卡背诵"
+                      : "读完短文后可直接进入本批单词闪卡"
+              }
+            </div>
+          </div>
+          <div class="row">
+            ${batch.enrichError ? `<button type="button" class="btn btn-sm btn-ghost" id="btn-retry-enrich">重试补全</button>` : ""}
+            <button type="button" class="btn btn-primary btn-sm" id="btn-batch-to-flashcard" ${totalWords ? "" : "disabled"}>
+              去闪卡背本批词 (${totalWords})
+            </button>
+          </div>
+        </div>
+        <div class="chip-list" style="margin-top:10px;">${tabsHtml}</div>
+        ${
+          errorParts.length
+            ? `<div class="coverage-warn" style="margin-top:10px;">
+                ${errorParts
+                  .map(
+                    (ep) => `<div class="row-between">
+                      <span>第 ${ep.idx + 1} 篇生成失败：${EL.escapeHtml(ep.err)}</span>
+                      <button type="button" class="btn btn-sm btn-soft" data-retry-batch-part="${ep.idx}">重试第 ${ep.idx + 1} 篇</button>
+                    </div>`
+                  )
+                  .join("")}
+              </div>`
+            : ""
+        }
+      </div>
+    `;
+  }
+
   function renderArticle() {
     ensureArticleWordSelection();
     const articles = EL.Store.getState().articles || [];
     const current = articles.find((a) => a.id === activeArticleId) || articles[0] || null;
     if (current && !activeArticleId) activeArticleId = current.id;
+    const currentTargets = (current && current.targetWords) || selectedArticleWords;
+    const currentMissing =
+      current && Array.isArray(current.missingWords)
+        ? current.missingWords
+        : current
+          ? findMissingTargetWords(current.content, currentTargets)
+          : [];
+    const coveredCount = Math.max(0, currentTargets.length - currentMissing.length);
+    const matchingBatchPartIdx =
+      current && activeBatch
+        ? activeBatch.partStatuses.findIndex((ps) => ps.articleId === current.id)
+        : -1;
 
     return `
+      ${renderBatchArticleBanner(articles)}
+
       <div class="card">
         <div class="card-title">
-          <span>用今天学的词生成短文</span>
+          <span>${activeBatch ? "补充生成单篇短文" : "用选中的词生成短文"}</span>
           <button type="button" class="btn btn-sm btn-ghost" id="btn-pick-art-words">调整选词 (${selectedArticleWords.length})</button>
         </div>
 
@@ -1478,7 +2060,7 @@
                       (w) => `<span class="tag">${EL.escapeHtml(w)} <button type="button" style="border:0;background:none;padding:0 2px;font-weight:800;" data-remove-art-word="${EL.escapeHtml(w)}" aria-label="移除">×</button></span>`
                     )
                     .join("")
-                : `<span class="hint">暂无可用词，先去学新词或载入示例词。</span>`
+                : `<span class="hint">暂无可用词，先去拍照识词、贴词录入或载入示例词。</span>`
             }
           </div>
 
@@ -1502,9 +2084,17 @@
               <div class="row-between" style="margin-bottom:10px;">
                 <div>
                   <h3 style="margin:0;">${EL.escapeHtml(current.title || "Daily Reading")}</h3>
-                  <span class="hint">${EL.escapeHtml(current.style || "短文")} · ${EL.escapeHtml(current.date || "")} · 点高亮词查义</span>
+                  <span class="hint">
+                    ${current.partTotal > 1 ? `第 ${EL.escapeHtml(current.partIndex)}/${EL.escapeHtml(current.partTotal)} 篇 · ` : ""}
+                    ${EL.escapeHtml(current.style || "短文")} · ${EL.escapeHtml(current.date || "")} · 点高亮词查义
+                  </span>
                 </div>
                 <div class="row">
+                  ${
+                    currentMissing.length === 0 && currentTargets.length > 0
+                      ? `<span class="tag tag-success">覆盖 ${coveredCount}/${currentTargets.length} 词</span>`
+                      : ""
+                  }
                   <button type="button" class="btn btn-sm btn-soft" id="btn-read-article">
                     ${isReadingArticle ? "停止朗读" : `${ICON_SPEAKER} 朗读全文`}
                   </button>
@@ -1514,7 +2104,22 @@
                 </div>
               </div>
 
-              <div class="article-body">${highlightArticleContent(current.content, current.targetWords || selectedArticleWords)}</div>
+              ${
+                currentMissing.length > 0
+                  ? `<div class="coverage-warn" style="margin-bottom:12px;">
+                      <div class="row-between">
+                        <span>已覆盖 ${coveredCount}/${currentTargets.length} 词 · 未出现：${EL.escapeHtml(currentMissing.join(", "))}</span>
+                        ${
+                          matchingBatchPartIdx !== -1
+                            ? `<button type="button" class="btn btn-sm btn-soft" data-retry-batch-part="${matchingBatchPartIdx}">重试本篇</button>`
+                            : ""
+                        }
+                      </div>
+                    </div>`
+                  : ""
+              }
+
+              <div class="article-body">${highlightArticleContent(current.content, currentTargets)}</div>
 
               ${
                 showTranslation && current.translation
@@ -1527,7 +2132,12 @@
                 <button type="button" class="btn btn-primary btn-sm" id="btn-art-to-sentence">用这些词造句</button>
               </div>
             </div>`
-          : ""
+          : activeBatch && activeBatch.partStatuses.some((ps) => ps.status === "loading" || ps.status === "pending")
+            ? `<div class="card empty-state">
+                <div class="spinner" style="margin:0 auto 10px;"></div>
+                <div>正在生成第 1 篇短文，完成后立刻展示...</div>
+              </div>`
+            : ""
       }
 
       ${
@@ -1539,7 +2149,7 @@
                   .map(
                     (a) => `<div class="row-between" style="padding:6px 0;border-bottom:1px solid var(--border);">
                       <button type="button" class="btn btn-sm btn-ghost" data-select-article="${EL.escapeHtml(a.id)}">
-                        ${a.id === (current && current.id) ? "▶ " : ""}${EL.escapeHtml(a.title)} (${EL.escapeHtml(a.date)})
+                        ${a.id === (current && current.id) ? "▶ " : ""}${EL.escapeHtml(a.title)}${a.partTotal > 1 ? ` [${EL.escapeHtml(a.partIndex)}/${EL.escapeHtml(a.partTotal)}]` : ""} (${EL.escapeHtml(a.date)})
                       </button>
                       <button type="button" class="btn btn-sm btn-ghost" data-delete-article="${EL.escapeHtml(a.id)}">删除</button>
                     </div>`
@@ -1639,6 +2249,9 @@
     syncQueuesWithStore();
     if (activeSubTab !== "dictation") cleanupDictationKeys();
     if (activeSubTab !== "learn" && activeSubTab !== "review") cleanupFlashcardKeys();
+    if (activeSubTab !== "learn" || scanStep !== "entry" || (activeSession && activeSession.kind === "learn")) {
+      cleanupPasteListener();
+    }
 
     const subTabs = [
       { id: "learn", label: "学新词" },
@@ -1810,38 +2423,210 @@
       });
     });
 
-    // Learn & Review entry handlers
-    rootEl.querySelectorAll("[data-learn-goal]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const val = clampGoal(btn.getAttribute("data-learn-goal"), 30);
-        await EL.Store.updateSettings({ dailyNewGoal: val });
+    // Photo / Paste / Confirm handlers (Learn sub-tab)
+    rootEl.querySelectorAll("[data-scan-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        scanMode = btn.getAttribute("data-scan-mode") === "marked" ? "marked" : "all";
         renderCurrent();
       });
     });
 
-    const learnGoalInput = rootEl.querySelector("#learn-goal-input");
-    if (learnGoalInput) {
-      learnGoalInput.addEventListener("change", async (e) => {
-        const val = clampGoal(e.target.value, 30);
-        e.target.value = String(val);
-        await EL.Store.updateSettings({ dailyNewGoal: val });
+    const camBtn = rootEl.querySelector("#btn-photo-camera");
+    const camInput = rootEl.querySelector("#photo-camera-input");
+    if (camBtn && camInput) {
+      camBtn.addEventListener("click", () => camInput.click());
+      camInput.addEventListener("change", (e) => {
+        const file = e.target.files && e.target.files[0];
+        e.target.value = "";
+        if (file) handlePhotoFile(file);
+      });
+    }
+
+    const albumBtn = rootEl.querySelector("#btn-photo-album");
+    const fileInput = rootEl.querySelector("#photo-file-input");
+    if (albumBtn && fileInput) {
+      albumBtn.addEventListener("click", () => fileInput.click());
+      fileInput.addEventListener("change", (e) => {
+        const file = e.target.files && e.target.files[0];
+        e.target.value = "";
+        if (file) handlePhotoFile(file);
+      });
+    }
+
+    const dropzone = rootEl.querySelector("#photo-dropzone");
+    if (dropzone) {
+      dropzone.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        dropzone.classList.add("is-dragover");
+      });
+      dropzone.addEventListener("dragleave", () => {
+        dropzone.classList.remove("is-dragover");
+      });
+      dropzone.addEventListener("drop", (e) => {
+        e.preventDefault();
+        dropzone.classList.remove("is-dragover");
+        const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+        if (file) handlePhotoFile(file);
+      });
+    }
+
+    if (activeSubTab === "learn" && scanStep === "entry" && !isScanningImage && !(activeSession && activeSession.kind === "learn")) {
+      cleanupPasteListener();
+      pasteKeyHandler = (e) => {
+        if (activeSubTab !== "learn" || scanStep !== "entry" || isScanningImage) return;
+        const modal = document.getElementById("modal-root");
+        if (modal && !modal.hidden) return;
+        const items = e.clipboardData && e.clipboardData.items;
+        if (!items) return;
+        for (let i = 0; i < items.length; i += 1) {
+          if (items[i].type && /^image\//i.test(items[i].type)) {
+            const file = items[i].getAsFile();
+            if (file) {
+              e.preventDefault();
+              handlePhotoFile(file);
+              return;
+            }
+          }
+        }
+      };
+      document.addEventListener("paste", pasteKeyHandler);
+    }
+
+    const openPasteBtn = rootEl.querySelector("#btn-open-paste");
+    if (openPasteBtn) {
+      openPasteBtn.addEventListener("click", () => {
+        scanStep = "paste";
+        scanError = "";
         renderCurrent();
       });
     }
 
-    const startLearnBtn = rootEl.querySelector("#btn-start-learn");
-    if (startLearnBtn) {
-      startLearnBtn.addEventListener("click", startNewLearnSession);
+    const pasteInput = rootEl.querySelector("#paste-words-input");
+    if (pasteInput) {
+      pasteInput.addEventListener("input", (e) => {
+        pasteRawText = e.target.value;
+      });
     }
 
-    const cancelLoadBtn = rootEl.querySelector("#btn-fc-cancel-loading");
-    if (cancelLoadBtn) {
-      cancelLoadBtn.addEventListener("click", () => {
-        activeSessionRunId += 1;
-        isLoadingFirstBatch = false;
-        firstBatchError = "";
+    const pasteParseBtn = rootEl.querySelector("#btn-paste-parse");
+    if (pasteParseBtn) {
+      pasteParseBtn.addEventListener("click", handlePasteTextConfirm);
+    }
+
+    const scanCancelLoadBtn = rootEl.querySelector("#btn-scan-cancel-loading");
+    if (scanCancelLoadBtn) {
+      scanCancelLoadBtn.addEventListener("click", () => {
+        scanRunId += 1;
+        isScanningImage = false;
+        scanPreviewUrl = "";
         renderCurrent();
       });
+    }
+
+    const scanBackBtn = rootEl.querySelector("#btn-scan-back-entry");
+    if (scanBackBtn) {
+      scanBackBtn.addEventListener("click", () => {
+        scanStep = "entry";
+        scanPreviewUrl = "";
+        scanItems = [];
+        scanTruncated = false;
+        renderCurrent();
+      });
+    }
+
+    const goSettingsVisBtn = rootEl.querySelector("#btn-go-settings-vision");
+    if (goSettingsVisBtn) {
+      goSettingsVisBtn.addEventListener("click", () => EL.App.navigate("settings"));
+    }
+
+    const batchFcFromLearnBtn = rootEl.querySelector("#btn-batch-flashcard-from-learn");
+    if (batchFcFromLearnBtn) {
+      batchFcFromLearnBtn.addEventListener("click", () => startBatchFlashcard(activeBatch));
+    }
+
+    rootEl.querySelectorAll("[data-scan-toggle]").forEach((chk) => {
+      chk.addEventListener("change", (e) => {
+        const id = chk.getAttribute("data-scan-toggle");
+        const found = scanItems.find((it) => it.id === id);
+        if (found) found.checked = Boolean(e.target.checked);
+        renderCurrent();
+      });
+    });
+
+    rootEl.querySelectorAll("[data-scan-word]").forEach((inp) => {
+      inp.addEventListener("input", (e) => {
+        const id = inp.getAttribute("data-scan-word");
+        const found = scanItems.find((it) => it.id === id);
+        if (found) {
+          found.word = e.target.value;
+          found.inWordbook = Boolean(EL.Store.getWord(e.target.value));
+        }
+      });
+    });
+
+    rootEl.querySelectorAll("[data-scan-meaning]").forEach((inp) => {
+      inp.addEventListener("input", (e) => {
+        const id = inp.getAttribute("data-scan-meaning");
+        const found = scanItems.find((it) => it.id === id);
+        if (found) found.meaning = e.target.value;
+      });
+    });
+
+    rootEl.querySelectorAll("[data-scan-del]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.getAttribute("data-scan-del");
+        scanItems = scanItems.filter((it) => it.id !== id);
+        if (!scanItems.length) scanStep = "entry";
+        renderCurrent();
+      });
+    });
+
+    const scanSelAllBtn = rootEl.querySelector("#btn-scan-select-all");
+    if (scanSelAllBtn) {
+      scanSelAllBtn.addEventListener("click", () => {
+        scanItems.forEach((it) => { it.checked = true; });
+        renderCurrent();
+      });
+    }
+
+    const scanSelNoneBtn = rootEl.querySelector("#btn-scan-select-none");
+    if (scanSelNoneBtn) {
+      scanSelNoneBtn.addEventListener("click", () => {
+        scanItems.forEach((it) => { it.checked = false; });
+        renderCurrent();
+      });
+    }
+
+    const scanAddBtn = rootEl.querySelector("#btn-scan-add");
+    if (scanAddBtn) {
+      scanAddBtn.addEventListener("click", () => {
+        const wEl = rootEl.querySelector("#scan-add-word");
+        const mEl = rootEl.querySelector("#scan-add-meaning");
+        const w = wEl ? wEl.value.trim() : "";
+        const m = mEl ? mEl.value.trim() : "";
+        if (!w || !/[a-zA-Z]/.test(w)) {
+          EL.App.toast("请输入有效的英文单词", "warn");
+          return;
+        }
+        if (scanItems.some((it) => it.word.toLowerCase() === w.toLowerCase())) {
+          EL.App.toast("清单中已有该单词", "warn");
+          return;
+        }
+        scanItems.push({
+          id: "sc_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
+          word: w,
+          pos: "",
+          meaning: m,
+          checked: true,
+          inWordbook: Boolean(EL.Store.getWord(w))
+        });
+        renderCurrent();
+      });
+    }
+
+    const scanConfirmBtn = rootEl.querySelector("#btn-scan-confirm");
+    if (scanConfirmBtn) {
+      scanConfirmBtn.addEventListener("click", confirmScanAndGenerateArticles);
     }
 
     const startReviewDueBtn = rootEl.querySelector("#btn-start-review-due");
@@ -1869,24 +2654,6 @@
     if (earlySettleBtn) {
       earlySettleBtn.addEventListener("click", () => {
         if (activeSession) settleSession(activeSession, true);
-      });
-    }
-
-    const retryBatchBtn = rootEl.querySelector("#btn-fc-retry-batch");
-    if (retryBatchBtn) {
-      retryBatchBtn.addEventListener("click", () => {
-        if (activeSession && !activeSession.loadingBatch) {
-          loadRemainingBatches(activeSession, ++activeSessionRunId);
-        }
-      });
-    }
-
-    const retryWaitingBtn = rootEl.querySelector("#btn-fc-retry-waiting");
-    if (retryWaitingBtn) {
-      retryWaitingBtn.addEventListener("click", () => {
-        if (activeSession && !activeSession.loadingBatch) {
-          loadRemainingBatches(activeSession, ++activeSessionRunId);
-        }
       });
     }
 
@@ -2062,6 +2829,46 @@
       else if (nextBtnEl && dictSubmitted) nextBtnEl.focus();
     }
 
+    // Article batch handlers
+    rootEl.querySelectorAll("[data-batch-part]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.getAttribute("data-batch-part"));
+        const ps = activeBatch && activeBatch.partStatuses[idx];
+        if (ps && ps.articleId) {
+          activeArticleId = ps.articleId;
+          showTranslation = false;
+          EL.Speech.stop();
+          isReadingArticle = false;
+          renderCurrent();
+        } else if (ps && ps.status === "error") {
+          generateSingleBatchPart(activeBatch, idx, batchRunId);
+        }
+      });
+    });
+
+    rootEl.querySelectorAll("[data-retry-batch-part]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.getAttribute("data-retry-batch-part"));
+        if (activeBatch && activeBatch.groups[idx]) {
+          generateSingleBatchPart(activeBatch, idx, batchRunId);
+        }
+      });
+    });
+
+    const retryEnrichBtn = rootEl.querySelector("#btn-retry-enrich");
+    if (retryEnrichBtn) {
+      retryEnrichBtn.addEventListener("click", () => {
+        if (activeBatch && !activeBatch.enriching) {
+          runBatchEnrich(activeBatch, batchRunId);
+        }
+      });
+    }
+
+    const batchToFcBtn = rootEl.querySelector("#btn-batch-to-flashcard");
+    if (batchToFcBtn) {
+      batchToFcBtn.addEventListener("click", () => startBatchFlashcard(activeBatch));
+    }
+
     // Article handlers
     const pickArtBtn = rootEl.querySelector("#btn-pick-art-words");
     if (pickArtBtn) {
@@ -2094,12 +2901,15 @@
             targetWords: selectedArticleWords,
             style: articleStyle
           });
+          const missingWords = findMissingTargetWords(generated.content, selectedArticleWords);
           const saved = await EL.Store.addArticle({
             title: generated.title || "Today's Reading",
             style: articleStyle,
             targetWords: selectedArticleWords.slice(),
             content: generated.content,
-            translation: generated.translation || ""
+            translation: generated.translation || "",
+            missingWords,
+            grammarPoints: []
           });
           activeArticleId = saved.id;
           showTranslation = false;
@@ -2246,6 +3056,7 @@
     onLeave() {
       cleanupDictationKeys();
       cleanupFlashcardKeys();
+      cleanupPasteListener();
       EL.Speech.stop();
       isReadingArticle = false;
     }

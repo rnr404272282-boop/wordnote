@@ -7,6 +7,7 @@
   let isTestingApi = false;
   let apiTestMessage = "";
   let showApiKey = false;
+  let showVisionApiKey = false;
   let showSyncToken = false;
   let isTestingSync = false;
   let isSyncingNow = false;
@@ -19,8 +20,8 @@
     settings: "设置"
   };
 
-  const APP_VERSION = "v1.2.1";
-  const APP_RELEASE_DATE = "2026-12-19";
+  const APP_VERSION = "v1.3.0";
+  const APP_RELEASE_DATE = "2026-12-22";
 
   function formatSyncTime(ts) {
     if (!ts) return "尚未同步";
@@ -169,7 +170,7 @@
         <button type="button" class="action-card" data-dash-vocab="learn">
           <span class="action-step">01</span>
           <span class="action-title">学新词</span>
-          <span class="action-desc">一键按水平闪卡学新词</span>
+          <span class="action-desc">拍照识词，拆篇读短文再闪卡</span>
         </button>
         <button type="button" class="action-card" data-dash-vocab="review">
           <span class="action-step">02</span>
@@ -320,6 +321,36 @@
             </button>
           </div>
           ${apiTestMessage ? `<div class="hint">${EL.escapeHtml(apiTestMessage)}</div>` : ""}
+
+          <div class="settings-subbox">
+            <div class="row-between">
+              <strong>识图模型（可选 · 留空复用主接口）</strong>
+              <button type="button" class="btn btn-sm btn-ghost" id="btn-clear-vision">清空并复用主接口</button>
+            </div>
+            <div class="hint">纯文本模型（如 DeepSeek chat）不支持看图，拍照识词可单独配置免费视觉模型；原图仅用于识别，不会保存或上传至云同步。</div>
+            <div class="chip-list">
+              ${EL.LLM.VISION_PRESETS.map(
+                (pr) => `<button type="button" class="chip" data-vision-preset="${EL.escapeHtml(pr.id)}" title="${EL.escapeHtml(pr.note)}">${EL.escapeHtml(pr.name)}</button>`
+              ).join("")}
+            </div>
+            <div class="grid-2">
+              <div class="field">
+                <label class="field-label" for="set-vision-baseurl">识图 Base URL</label>
+                <input id="set-vision-baseurl" class="input" type="url" value="${EL.escapeHtml(s.visionBaseUrl || "")}" placeholder="留空复用主接口" />
+              </div>
+              <div class="field">
+                <label class="field-label" for="set-vision-model">识图模型名称</label>
+                <input id="set-vision-model" class="input" type="text" value="${EL.escapeHtml(s.visionModel || "")}" placeholder="例如 glm-4v-flash" />
+              </div>
+            </div>
+            <div class="field">
+              <label class="field-label" for="set-vision-apikey">识图 API Key（同域名留空可复用主 Key）</label>
+              <div class="row">
+                <input id="set-vision-apikey" class="input" type="${showVisionApiKey ? "text" : "password"}" value="${EL.escapeHtml(s.visionApiKey || "")}" placeholder="留空则同域名复用主 API Key" style="flex:1;" />
+                <button type="button" class="btn btn-ghost" id="btn-toggle-vision-key">${showVisionApiKey ? "隐藏" : "显示"}</button>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -508,8 +539,37 @@
       const apiBaseUrl = container.querySelector("#set-baseurl").value.trim() || "https://api.openai.com/v1";
       const model = container.querySelector("#set-model").value.trim() || "gpt-4o-mini";
       const apiKey = container.querySelector("#set-apikey").value.trim();
-      await EL.Store.updateSettings({ apiBaseUrl, model, apiKey });
+      const visionBaseUrl = container.querySelector("#set-vision-baseurl").value.trim();
+      const visionModel = container.querySelector("#set-vision-model").value.trim();
+      const visionApiKey = container.querySelector("#set-vision-apikey").value.trim();
+      await EL.Store.updateSettings({ apiBaseUrl, model, apiKey, visionBaseUrl, visionModel, visionApiKey });
     };
+
+    container.querySelectorAll("[data-vision-preset]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const pId = btn.getAttribute("data-vision-preset");
+        const preset = EL.LLM.VISION_PRESETS.find((x) => x.id === pId);
+        if (!preset) return;
+        container.querySelector("#set-vision-baseurl").value = preset.baseUrl;
+        container.querySelector("#set-vision-model").value = preset.model;
+        await saveApiFormToStore();
+        toast(`已填入 ${preset.name}（${preset.note}）`, "success");
+      });
+    });
+
+    container.querySelector("#btn-clear-vision").addEventListener("click", async () => {
+      container.querySelector("#set-vision-baseurl").value = "";
+      container.querySelector("#set-vision-model").value = "";
+      container.querySelector("#set-vision-apikey").value = "";
+      await saveApiFormToStore();
+      toast("已清空识图独立配置，改为复用主接口", "success");
+    });
+
+    container.querySelector("#btn-toggle-vision-key").addEventListener("click", async () => {
+      await saveApiFormToStore();
+      showVisionApiKey = !showVisionApiKey;
+      renderSettings(container);
+    });
 
     container.querySelectorAll("[data-preset]").forEach((btn) => {
       btn.addEventListener("click", async () => {

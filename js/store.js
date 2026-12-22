@@ -13,6 +13,9 @@
     "apiBaseUrl",
     "model",
     "apiKey",
+    "visionBaseUrl",
+    "visionModel",
+    "visionApiKey",
     "accent",
     "speechRate",
     "dailyNewGoal",
@@ -54,6 +57,9 @@
         apiBaseUrl: "https://api.openai.com/v1",
         apiKey: "",
         model: "gpt-4o-mini",
+        visionBaseUrl: "",
+        visionApiKey: "",
+        visionModel: "",
         accent: "en-US",
         speechRate: 1.0,
         dailyNewGoal: 30,
@@ -203,6 +209,9 @@
     merged.settings.sync.workerUrl = String(merged.settings.sync.workerUrl || "").trim();
     merged.settings.sync.syncToken = String(merged.settings.sync.syncToken || "").trim();
     merged.settings.sync.lastSyncAt = Math.max(0, Math.floor(finiteOr(merged.settings.sync.lastSyncAt, 0)));
+    merged.settings.visionBaseUrl = String(merged.settings.visionBaseUrl || "").trim();
+    merged.settings.visionApiKey = String(merged.settings.visionApiKey || "").trim();
+    merged.settings.visionModel = String(merged.settings.visionModel || "").trim();
     merged.settings.updatedAt = Math.max(0, Math.floor(finiteOr(merged.settings.updatedAt, 0)));
     merged.settings.speechRate = clampNum(merged.settings.speechRate, 0.7, 1.2, 1.0);
     merged.settings.dailyNewGoal = Math.round(clampNum(merged.settings.dailyNewGoal, 5, 60, 30));
@@ -402,8 +411,13 @@
         settings[k] = remote.settings[k];
       });
       settings.updatedAt = rSetTs;
-    } else if (rSetTs === lSetTs && remote.settings.apiKey && !settings.apiKey) {
-      settings.apiKey = remote.settings.apiKey;
+    } else if (rSetTs === lSetTs) {
+      if (remote.settings.apiKey && !settings.apiKey) {
+        settings.apiKey = remote.settings.apiKey;
+      }
+      if (remote.settings.visionApiKey && !settings.visionApiKey) {
+        settings.visionApiKey = remote.settings.visionApiKey;
+      }
     }
     settings.sync = cloneState(local.settings.sync);
 
@@ -504,8 +518,12 @@
       example: String(input.example || ""),
       exampleZh: String(input.exampleZh || ""),
       tip: String(input.tip || ""),
-      cefr: String(input.cefr || "B1"),
+      cefr: String(input.cefr || ""),
       topic: String(input.topic || (existing && existing.topic) || "日常"),
+      source: input.source === "photo" || input.source === "manual" || input.source === "ai"
+        ? input.source
+        : (existing && existing.source) || "ai",
+      batchId: String(input.batchId !== undefined ? input.batchId : ((existing && existing.batchId) || "")),
       status: input.status || (existing && existing.status) || "learning",
       learnedDate: input.learnedDate || (existing && existing.learnedDate) || today,
       srs: Object.assign(
@@ -649,12 +667,19 @@
       const item = Object.assign(
         {
           id: "art_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
+          sourceBatchId: "",
+          partIndex: 1,
+          partTotal: 1,
+          missingWords: [],
+          grammarPoints: [],
           date: EL.todayStr(),
           createdAt: Date.now(),
           updatedAt: Date.now()
         },
         article
       );
+      if (!Array.isArray(item.missingWords)) item.missingWords = [];
+      if (!Array.isArray(item.grammarPoints)) item.grammarPoints = [];
       state.articles.unshift(item);
       if (state.articles.length > 40) state.articles = state.articles.slice(0, 40);
       await persistState();
@@ -707,6 +732,7 @@
       if (copy.settings) {
         if (!includeApiKey) {
           copy.settings.apiKey = "";
+          copy.settings.visionApiKey = "";
         }
         if (copy.settings.sync) {
           copy.settings.sync.syncToken = "";
@@ -724,10 +750,14 @@
 
       if (mode === "overwrite") {
         const oldKey = state.settings.apiKey;
+        const oldVisionKey = state.settings.visionApiKey;
         const oldSync = cloneState(state.settings.sync);
         state = normalizeState(parsed);
         if (!state.settings.apiKey && oldKey) {
           state.settings.apiKey = oldKey;
+        }
+        if (!state.settings.visionApiKey && oldVisionKey) {
+          state.settings.visionApiKey = oldVisionKey;
         }
         state.settings.sync = oldSync;
         await persistState({ skipSync: true });
