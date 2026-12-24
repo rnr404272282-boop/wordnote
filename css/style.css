@@ -370,6 +370,11 @@ button:focus-visible,
   margin-top: 14px;
 }
 
+.grid-2 > .card + .card,
+.grid-3 > .card + .card {
+  margin-top: 0;
+}
+
 .card-title {
   margin: 0 0 10px;
   font-size: 16px;
@@ -403,13 +408,16 @@ button:focus-visible,
     grid-template-columns: repeat(2, 1fr);
     gap: 14px;
   }
-  .grid-3 {
-    grid-template-columns: repeat(3, 1fr);
-    gap: 14px;
-  }
   .grid-4 {
     grid-template-columns: repeat(4, 1fr);
     gap: 12px;
+  }
+}
+
+@media (min-width: 1024px) {
+  .grid-3 {
+    grid-template-columns: repeat(3, 1fr);
+    gap: 14px;
   }
 }
 

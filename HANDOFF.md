@@ -670,6 +670,41 @@
   - 侧栏与手机底栏均为 5 项（`今日 / 单词 / 语法 / 造句 / 设置`），`wrappedNav: 0`，桌面 `1280/1280` 与手机 `390/390` 零溢出；
   - `抽取语法 → 过滤 1 条幻觉句 → 缓存 1 项 → 详讲义 → 答对微测验（grammarScore 28→29）→ 带入造句显示目标语法` 全链路通过。
 
+---
+
+## 二十一、阶段交接记录：v1.4.1 审计阻断项 1–7 与非阻断项 1–5 精准修复（2026-12-24 · 模型：Gemini 4 Helium）
+
+### [规则 3 · 范围锁定]
+- **本次修改白名单文件**：
+  - `DESIGN_AND_TECH_SPEC.md`、`index.html`（升至 `?v=1.4.1`）、`css/style.css`、`js/store.js`、`js/llm.js`、`js/modules/grammar.js`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md`
+- **未触碰文件**：`AGENTS.md`、`manifest.json`、`js/adaptive.js`、`js/speech.js`、`js/modules/vocab.js`、`js/modules/sentence.js`、`sync-worker/*`。
+
+### [规则 5 · 交接状态与基线]
+- **可回滚基线**：分支 `main`，标签 `v1.4.1`（上一基线 `v1.4.0` / `a00b91b`）。
+- **逐项收口状态**：
+  - 阻断 1（T1/T2）：`EL.Grammar.onLeave()` + `isActiveView` + `app.js navigate()` 离开守卫（已先登记 spec §4.3 与 `verify_contracts.js`）；
+  - 阻断 2（T3）：`openFromArticle()` 与 `#gram-article-select` change 递增 `extractRunId` 并清状态；
+  - 阻断 3（T4）：`store.js clearAll()` 派发 `wordnote:cleared` 彻底重置 `EL.Grammar` 缓存，`currentArticleFromStore` 区分已保存与未收藏临时短文；
+  - 阻断 4（T5）：`extractGrammarFromArticle` 词数/长度门禁 + 首尾词边界匹配；
+  - 阻断 5（T6）：`generateGrammarLesson` 强制校验 `breakdown / chinglish / templates` 均为数组且各自至少 1 条有效项；
+  - 阻断 6（T8）：`store.js` `isSafeKey()` 拦截 `__proto__ / constructor / prototype`；
+  - 阻断 7：`.grid-2/.grid-3 > .card + .card { margin-top: 0; }`，`.grid-3` 断点延后至 `1024px`；
+  - 非阻断 1–5（T7/T9/T10/T11/T12）：全部收口（`generateGrammarQuiz` 严禁静默丢题与重复选项、看板恢复 `复习与听写` 与 `读短文`、`#btn-apply-cefr` 校准 `grammarScore`、稳定 ID `"artg_" + slug`、同步 `DESIGN_AND_TECH_SPEC.md` 六个集合/目录树/登记表）。
+- **待复审项**：交回审计窗口复核 `v1.4.1`。
+- **已知风险 / 待人工确认**：无新增阻断；`v1.4.2` 可安排 `SpeechRecognition` 与短文阅读理解题。
+
+### [规则 7 · 验收留证]
+- **静态语法与表情扫描**：`node --check` 全部 8 个 JS 文件通过（`NODE_CHECK_ALL_8_PASSED`）；全部 7 个核心/业务 JS 均为 `NO_EMOJI`。
+- **自动化测试（11 套全通过，退出码 `0`）**：
+  - `verify_grammar.js`（已覆盖 **T1–T8 & T11**）→ `ALL_GRAMMAR_ASSERTIONS_PASSED`；
+  - `verify_contracts.js`（已登记 `EL.Grammar.onLeave`）、`verify_flashcard.js`、`verify_anti_inflation.js`、`verify_article_lookup.js`、`verify_word_audit.js`、`verify_photo_vocab.js`、`verify_sync.js`、`verify_blockers.js`、`verify_unit.js`、`verify_worker.mjs` 全部通过。
+- **三视口真实 Chrome CDP 验证（`1280×800` / `768×800` / `390×844`）**：
+  - `errorCount: 0`；设置页「关于」显示 `v1.4.1 · 2026-12-24`；
+  - `1280×800`：3 张等级卡 `y: 186.08 / h: 124.44 / mt: "0px"`（`allSameTop: true`, `allSameHeight: true`），恢复 `复习与听写` 与 `读短文`，`sw: 1280 / iw: 1280`；
+  - `768×800`：3 张等级卡单列舒适堆叠（`w: 445`, `mt: "0px"`, `stackedCleanly: true`），`sw: 753 / iw: 768`；
+  - `390×844`：`wrappedNav: 0`，`sw: 390 / iw: 390`；
+  - 实测 `#btn-apply-cefr`（`B2`）将 `vocabScore / grammarScore / outputScore` 全校准为 `65`；浏览器端实测 **T1**（切到设置页不被覆盖）与 **T4**（`clearAll` 后清空 `SECRET_OLD_ARTICLE`）均通过。
+
 
 
 

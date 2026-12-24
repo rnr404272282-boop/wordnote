@@ -32,7 +32,9 @@
   ];
 
   let rootEl = null;
+  let isActiveView = false;
   let currentArticle = null; // article object passed from Vocab or picked from saved articles
+  let currentArticleFromStore = false;
   let articleTargetWords = [];
   let extractDroppedCount = 0;
   let isExtracting = false;
@@ -54,6 +56,33 @@
   let quizError = "";
   let quizRunId = 0;
 
+  function resetAllState() {
+    extractRunId += 1;
+    lessonRunId += 1;
+    quizRunId += 1;
+    currentArticle = null;
+    currentArticleFromStore = false;
+    articleTargetWords = [];
+    extractDroppedCount = 0;
+    isExtracting = false;
+    extractError = "";
+    activePoint = null;
+    activeLesson = null;
+    isLoadingLesson = false;
+    lessonError = "";
+    lessonCache.clear();
+    quizQuestions = [];
+    quizIdx = 0;
+    quizSelected = null;
+    quizLastMeta = null;
+    isLoadingQuiz = false;
+    quizError = "";
+  }
+
+  if (typeof global.addEventListener === "function") {
+    global.addEventListener("wordnote:cleared", resetAllState);
+  }
+
   function getProgress(id) {
     const map = EL.Store.getState().grammarProgress || {};
     return map[id] || null;
@@ -66,14 +95,25 @@
   }
 
   function ensureDefaultArticle() {
-    if (currentArticle) {
-      const saved = (EL.Store.getState().articles || []).find((a) => a.id === currentArticle.id);
-      if (saved) currentArticle = saved;
-      return;
-    }
     const savedList = EL.Store.getState().articles || [];
+    if (currentArticle) {
+      const saved = savedList.find((a) => a.id === currentArticle.id);
+      if (saved) {
+        currentArticle = saved;
+        currentArticleFromStore = true;
+        return;
+      }
+      if (currentArticleFromStore) {
+        currentArticle = null;
+        currentArticleFromStore = false;
+        articleTargetWords = [];
+      } else {
+        return;
+      }
+    }
     if (savedList.length) {
       currentArticle = savedList[0];
+      currentArticleFromStore = true;
       articleTargetWords = Array.isArray(savedList[0].targetWords) ? savedList[0].targetWords.slice() : [];
     }
   }
@@ -84,7 +124,7 @@
     isExtracting = true;
     extractError = "";
     extractDroppedCount = 0;
-    renderCurrent();
+    if (isActiveView) renderCurrent();
 
     try {
       const res = await EL.LLM.extractGrammarFromArticle({
@@ -103,20 +143,23 @@
         savedMatch.updatedAt = article.updatedAt;
         await EL.Store.save();
       }
-      EL.App.toast(
-        res.droppedCount > 0
-          ? `已抽取 ${res.points.length} 个语法点（过滤 ${res.droppedCount} 条未匹配原文项）`
-          : `已从短文抽取 ${res.points.length} 个语法点`,
-        "success"
-      );
+      if (myRun !== extractRunId) return;
+      if (isActiveView) {
+        EL.App.toast(
+          res.droppedCount > 0
+            ? `已抽取 ${res.points.length} 个语法点（过滤 ${res.droppedCount} 条未匹配原文项）`
+            : `已从短文抽取 ${res.points.length} 个语法点`,
+          "success"
+        );
+      }
     } catch (err) {
       if (myRun !== extractRunId) return;
       extractError = (err && err.message) || "语法抽取失败";
-      EL.App.toast(extractError, "danger");
+      if (isActiveView) EL.App.toast(extractError, "danger");
     } finally {
       if (myRun === extractRunId) {
         isExtracting = false;
-        renderCurrent();
+        if (isActiveView) renderCurrent();
       }
     }
   }
@@ -127,14 +170,14 @@
     if (!forceRefresh && lessonCache.has(cacheKey)) {
       activeLesson = lessonCache.get(cacheKey);
       lessonError = "";
-      renderCurrent();
+      if (isActiveView) renderCurrent();
       return;
     }
 
     const myRun = ++lessonRunId;
     isLoadingLesson = true;
     lessonError = "";
-    renderCurrent();
+    if (isActiveView) renderCurrent();
 
     try {
       const lesson = await EL.LLM.generateGrammarLesson({
@@ -153,7 +196,7 @@
     } finally {
       if (myRun === lessonRunId) {
         isLoadingLesson = false;
-        renderCurrent();
+        if (isActiveView) renderCurrent();
       }
     }
   }
@@ -167,7 +210,7 @@
     quizIdx = 0;
     quizSelected = null;
     quizLastMeta = null;
-    renderCurrent();
+    if (isActiveView) renderCurrent();
 
     try {
       const res = await EL.LLM.generateGrammarQuiz({
@@ -184,7 +227,7 @@
     } finally {
       if (myRun === quizRunId) {
         isLoadingQuiz = false;
-        renderCurrent();
+        if (isActiveView) renderCurrent();
       }
     }
   }
@@ -372,7 +415,7 @@
         <div class="card">
           <div class="row">
             <span class="spinner"></span>
-            <span class="hint">正在生成 3 道语境微测验...</span>
+            <span class="hint">正在生成语境微测验...</span>
           </div>
         </div>
       `;
@@ -495,7 +538,7 @@
               ${isLoadingLesson ? '<span class="spinner"></span> 生成中...' : (l ? "刷新讲义" : "生成详细讲义")}
             </button>
             <button type="button" class="btn btn-sm btn-primary" id="btn-gram-start-quiz" ${isLoadingQuiz ? "disabled" : ""}>
-              ${isLoadingQuiz ? '<span class="spinner"></span> 出题中...' : "开始微测验（3 题）"}
+              ${isLoadingQuiz ? '<span class="spinner"></span> 出题中...' : "开始微测验"}
             </button>
           </div>
         </div>
@@ -566,7 +609,7 @@
   }
 
   function renderCurrent() {
-    if (!rootEl) return;
+    if (!rootEl || !isActiveView) return;
     rootEl.innerHTML = activePoint ? renderDetail() : renderOverview();
     bindEvents();
   }
@@ -599,7 +642,10 @@
         const id = e.target.value;
         const found = (EL.Store.getState().articles || []).find((a) => a.id === id);
         if (found) {
+          extractRunId += 1;
+          isExtracting = false;
           currentArticle = found;
+          currentArticleFromStore = true;
           articleTargetWords = Array.isArray(found.targetWords) ? found.targetWords.slice() : [];
           extractError = "";
           extractDroppedCount = 0;
@@ -707,28 +753,55 @@
   EL.Grammar = {
     render(container) {
       rootEl = container;
+      isActiveView = true;
       renderCurrent();
     },
 
     openFromArticle(articleObj, opts) {
       const options = opts || {};
+      extractRunId += 1;
+      lessonRunId += 1;
+      quizRunId += 1;
+      isExtracting = false;
+      isLoadingLesson = false;
+      isLoadingQuiz = false;
       currentArticle = articleObj || null;
+      const savedList = EL.Store.getState().articles || [];
+      currentArticleFromStore = Boolean(
+        currentArticle && currentArticle.id && savedList.some((a) => a.id === currentArticle.id)
+      );
       articleTargetWords =
         articleObj && Array.isArray(articleObj.targetWords)
           ? articleObj.targetWords.slice()
           : [];
       activePoint = null;
       activeLesson = null;
+      lessonError = "";
+      quizQuestions = [];
+      quizError = "";
       extractError = "";
       extractDroppedCount = 0;
       EL.App.navigate("grammar");
-      if (options.autoExtract && currentArticle && (!Array.isArray(currentArticle.grammarPoints) || !currentArticle.grammarPoints.length)) {
+      if (isActiveView && options.autoExtract && currentArticle && (!Array.isArray(currentArticle.grammarPoints) || !currentArticle.grammarPoints.length)) {
         runExtractForArticle(currentArticle);
       }
     },
 
     getGrammarList() {
       return GRAMMAR_MAP.slice();
+    },
+
+    onLeave() {
+      isActiveView = false;
+      extractRunId += 1;
+      lessonRunId += 1;
+      quizRunId += 1;
+      isExtracting = false;
+      isLoadingLesson = false;
+      isLoadingQuiz = false;
+      if (EL.Speech && typeof EL.Speech.stop === "function") {
+        EL.Speech.stop();
+      }
     }
   };
 })(window);

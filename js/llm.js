@@ -903,6 +903,7 @@
           .trim()
           .toLowerCase();
       const normBody = normQuote(content);
+      const paddedBody = ` ${normBody} `;
       const validCefr = new Set(["A1", "A2", "B1", "B2", "C1", "C2"]);
       const seen = new Set();
       const points = [];
@@ -913,20 +914,23 @@
         const title = p && typeof p.title === "string" ? p.title.trim() : "";
         const sourceSentence = p && typeof p.sourceSentence === "string" ? p.sourceSentence.trim() : "";
         const formula = p && typeof p.formula === "string" ? p.formula.trim() : "";
-        if (!title || !sourceSentence || !normQuote(sourceSentence)) {
+        const nq = normQuote(sourceSentence);
+        const nqWords = nq ? nq.split(" ").filter(Boolean) : [];
+        const isLongEnough = nqWords.length >= 3 && (nqWords.length >= 4 || nq.length >= 16);
+        if (!title || !sourceSentence || !isLongEnough) {
           droppedCount += 1;
           continue;
         }
-        if (!normBody.includes(normQuote(sourceSentence))) {
+        if (!paddedBody.includes(` ${nq} `)) {
           droppedCount += 1;
           continue;
         }
-        const slug = title.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]+/g, "_").slice(0, 28);
-        if (seen.has(slug)) continue;
+        const slug = title.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 28);
+        if (!slug || seen.has(slug)) continue;
         seen.add(slug);
         const rawCefr = typeof p.cefr === "string" ? p.cefr.trim().toUpperCase() : "";
         points.push({
-          id: "artg_" + slug + "_" + (points.length + 1),
+          id: "artg_" + slug,
           title,
           formula: formula || title,
           sourceSentence,
@@ -964,22 +968,35 @@
       ].filter(Boolean).join("\n");
 
       const res = await chatJSON({ systemPrompt, userPrompt, temperature: 0.35, maxTokens: 1100 });
-      if (!res || typeof res.coreRuleZh !== "string" || !res.coreRuleZh.trim()) {
+      const isText = (v) => typeof v === "string" && v.trim().length > 0;
+      if (!res || !isText(res.coreRuleZh)) {
         throw new Error("语法讲义缺少有效的 coreRuleZh 字段");
       }
+      if (!Array.isArray(res.breakdown) || !Array.isArray(res.chinglish) || !Array.isArray(res.templates)) {
+        throw new Error("语法讲义结构不完整（breakdown / chinglish / templates 必须为数组）");
+      }
+      const breakdown = res.breakdown
+        .filter((x) => x && isText(x.piece) && isText(x.note))
+        .slice(0, 4)
+        .map((x) => ({ piece: x.piece.trim(), note: x.note.trim() }));
+      const chinglish = res.chinglish
+        .filter((x) => x && isText(x.wrong) && isText(x.right))
+        .slice(0, 3)
+        .map((x) => ({ wrong: x.wrong.trim(), right: x.right.trim(), why: isText(x.why) ? x.why.trim() : "" }));
+      const templates = res.templates
+        .filter((x) => x && isText(x.pattern) && isText(x.example))
+        .slice(0, 3)
+        .map((x) => ({ pattern: x.pattern.trim(), example: x.example.trim(), exampleZh: isText(x.exampleZh) ? x.exampleZh.trim() : "" }));
+      if (!breakdown.length || !chinglish.length || !templates.length) {
+        throw new Error("语法讲义结构不完整（breakdown / chinglish / templates 各至少需 1 条有效内容）");
+      }
       return {
-        title: typeof res.title === "string" && res.title.trim() ? res.title.trim() : cleanTitle,
-        formula: typeof res.formula === "string" && res.formula.trim() ? res.formula.trim() : String(formula || ""),
+        title: isText(res.title) ? res.title.trim() : cleanTitle,
+        formula: isText(res.formula) ? res.formula.trim() : String(formula || ""),
         coreRuleZh: res.coreRuleZh.trim(),
-        breakdown: Array.isArray(res.breakdown)
-          ? res.breakdown.filter((x) => x && typeof x.piece === "string" && typeof x.note === "string").slice(0, 4)
-          : [],
-        chinglish: Array.isArray(res.chinglish)
-          ? res.chinglish.filter((x) => x && typeof x.wrong === "string" && typeof x.right === "string").slice(0, 3)
-          : [],
-        templates: Array.isArray(res.templates)
-          ? res.templates.filter((x) => x && typeof x.pattern === "string" && typeof x.example === "string").slice(0, 3)
-          : []
+        breakdown,
+        chinglish,
+        templates
       };
     },
 
@@ -1006,26 +1023,31 @@
         throw new Error("语法测验未返回有效的 questions 列表");
       }
       const isText = (v) => typeof v === "string" && v.trim().length > 0;
-      const valid = res.questions
-        .filter(
-          (q) =>
-            q &&
-            isText(q.prompt) &&
-            Array.isArray(q.options) &&
-            q.options.length >= 2 &&
-            q.options.every(isText) &&
-            isText(q.answer) &&
-            q.options.some((o) => o.trim().toLowerCase() === q.answer.trim().toLowerCase())
-        )
-        .slice(0, 3)
-        .map((q) => ({
+      const rawQuestions = res.questions.slice(0, 3);
+      const valid = [];
+      for (let i = 0; i < rawQuestions.length; i += 1) {
+        const q = rawQuestions[i];
+        if (!q || !isText(q.prompt) || !Array.isArray(q.options) || q.options.length < 2 || !q.options.every(isText) || !isText(q.answer)) {
+          throw new Error(`语法测验第 ${i + 1} 题格式不完整（缺少题干/选项/答案）`);
+        }
+        const cleanedOpts = q.options.map((o) => o.trim());
+        const lowerOpts = cleanedOpts.map((o) => o.toLowerCase());
+        if (new Set(lowerOpts).size !== lowerOpts.length) {
+          throw new Error(`语法测验第 ${i + 1} 题存在重复选项`);
+        }
+        const ans = q.answer.trim();
+        if (!lowerOpts.includes(ans.toLowerCase())) {
+          throw new Error(`语法测验第 ${i + 1} 题答案未匹配任何选项`);
+        }
+        valid.push({
           prompt: q.prompt.trim(),
-          options: q.options.map((o) => o.trim()),
-          answer: q.answer.trim(),
-          explanationZh: typeof q.explanationZh === "string" ? q.explanationZh.trim() : ""
-        }));
+          options: cleanedOpts,
+          answer: ans,
+          explanationZh: isText(q.explanationZh) ? q.explanationZh.trim() : ""
+        });
+      }
       if (!valid.length) {
-        throw new Error("语法测验题目格式不完整（缺少选项或匹配答案）");
+        throw new Error("语法测验未返回有效题目");
       }
       return { questions: valid };
     },

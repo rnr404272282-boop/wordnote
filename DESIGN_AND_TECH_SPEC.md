@@ -1,6 +1,6 @@
 # WordNote · 设计方案与技术规范（Single Source of Truth）
 
-> **规范版本**：`v1.4.0`（对应 `schemaVersion: 1`，Phase 2 实用语法模块落地：短文抽语法 + 原句硬校验 + `EL.Grammar` 独立页 + 词与语法双目标造句 + `grammarProgress` 向后兼容同步）  
+> **规范版本**：`v1.4.1`（对应 `schemaVersion: 1`，收口 `v1.4.0` 审计阻断项 1–7 及非阻断项 1–5；`EL.Grammar` 新增 `onLeave()`）  
 > **生效日期**：2026-12-19  
 > **配套文件**：[AGENTS.md](./AGENTS.md)（常驻规则与双窗口协作规范） · [HANDOFF.md](./HANDOFF.md)（阶段状态、基线与交接尾注） · [CHANGELOG.md](./CHANGELOG.md)（版本更新记录）
 
@@ -63,8 +63,9 @@ d:\App\english study\
     ├── llm.js                # OpenAI 兼容请求、JSON 提取与修复、5 个业务 Prompt
     ├── modules/
     │   ├── vocab.js          # 单词模块（learn / review / dictation / article / wordbook）
-    │   └── sentence.js       # 造句实战模块（free / dialogue + 三档润色批改）
-    └── app.js                # 路由、今日闭环看板、设置页与主题/口音切换
+    │   ├── sentence.js       # 造句实战模块（free / dialogue + 词/语法双目标三档润色）
+    │   └── grammar.js        # 实用语法模块（文中抽真句 / 18 项语法清单 / 讲义 / 微测验）
+    └── app.js                # 路由、今日看板、设置页与主题/口音切换
 ```
 
 ### 3.2 脚本加载机制与顺序（冻结契约）
@@ -78,7 +79,7 @@ d:\App\english study\
   4. `./js/llm.js`
   5. `./js/modules/vocab.js`
   6. `./js/modules/sentence.js`
-  7. *(Phase 2 预留插入位，必须在 `app.js` 之前)* `./js/modules/grammar.js`
+  7. `./js/modules/grammar.js`
   8. `./js/app.js`
 
 ### 3.3 安全、跨端与省 Token 工程红线
@@ -260,7 +261,7 @@ d:\App\english study\
 | **`EL.Speech`** | `stop()` · `isSpeaking()` · `speakWord(word, accentOverride, onEnd)` · `speakText(text, accentOverride, onEnd)` · `getVoiceDiagnostics()` |
 | **`EL.LLM`** | `API_PRESETS` · `VISION_PRESETS` · `resolveEndpoint(baseUrl)` · `extractJSON(rawText)` · `chatJSON({ systemPrompt, userPrompt, temperature, maxTokens, overrideConfig })` · `testConnection(overrideConfig)` · `generateWords({ topic, count, extraExcludeWords })` · `extractWordsFromImage({ imageDataUrl, scanMode, existingWords })` · `auditWords({ words })` · `enrichWords({ words })` · `lookupTermInContext({ term, contextSentence })` · `extractGrammarFromArticle({ articleTitle, articleContent })` · `generateGrammarLesson({ title, formula, sourceSentence, category })` · `generateGrammarQuiz({ title, formula, sourceSentence })` · `planArticleGroups({ words })` · `generateContextQuiz({ wordObj })` · `generateArticle({ targetWords, style, partIndex, partTotal, avoidTopicHint, themeZh })` · `generateScenario({ targetWords, mode })` · `evaluateSentence({ userInput, targetWords, scenario, mode, targetGrammar })` |
 | **`EL.Vocab`** | `render(container, initialSubTab)` · `openSubTab(tab)` · `onLeave()` |
-| **`EL.Grammar`** | `render(container)` · `openFromArticle(articleObj, opts)` · `getGrammarList()` |
+| **`EL.Grammar`** | `render(container)` · `openFromArticle(articleObj, opts)` · `getGrammarList()` · `onLeave()` |
 | **`EL.Sentence`** | `render(container)` · `launchWithWords(wordKeys)` · `launchWithGrammar(grammarPoint, wordKeys)` |
 | **`EL.App`** | `navigate(view)` · `updateChrome()` · `toast(message, type)` · `openModal(html)` · `closeModal()` |
 
@@ -320,9 +321,9 @@ d:\App\english study\
 8. `enrichWords` -> `{ words: [{ word, ukIpa, usIpa, pos, meaning, collocations, example, exampleZh, tip, cefr }] }`
 9. `planArticleGroups` -> `{ groups: [{ themeZh, words }], uncoveredAttached }` *(v1.3.1: 1–3 组，所有返回词须映射回输入集合；接口失败显式报错，严禁静默降级)*
 10. `lookupTermInContext` -> `{ word, ukIpa, usIpa, pos, meaning, contextMeaning, collocations, example, exampleZh, tip, cefr }` *(v1.3.5: 结合 `contextSentence` 解释任意单词或短语，必填非空 `meaning`；失败显式报错，严禁静默伪造空释义)*
-11. `extractGrammarFromArticle` -> `{ points: [{ id, title, formula, sourceSentence, usageZh, mistakeZh, fixedZh, template, cefr }], droppedCount }` *(v1.4.0: 强制校验每条 `sourceSentence` 真实存在于 `articleContent` 中，幻觉句剔除并计入 `droppedCount`；全部未通过时显式抛错)*
-12. `generateGrammarLesson` -> `{ title, formula, coreRuleZh, breakdown: [{ piece, note }], chinglish: [{ wrong, right, why }], templates: [{ pattern, example, exampleZh }] }` *(v1.4.0: 实用讲义)*
-13. `generateGrammarQuiz` -> `{ questions: [{ prompt, options, answer, explanationZh }] }` *(v1.4.0: 1–3 道选择微测验，缺字段显式抛错)*
+11. `extractGrammarFromArticle` -> `{ points: [{ id, title, formula, sourceSentence, usageZh, mistakeZh, fixedZh, template, cefr }], droppedCount }` *(v1.4.1: 稳定 ID `"artg_" + slug`；`sourceSentence` 须满足 `词数 >= 3` 且 `(词数 >= 4 || 长度 >= 16)` 并经首尾词边界校验真实存在于 `articleContent` 中，幻觉/碎片句剔除并计入 `droppedCount`；全部未通过时显式抛错)*
+12. `generateGrammarLesson` -> `{ title, formula, coreRuleZh, breakdown: [{ piece, note }], chinglish: [{ wrong, right, why }], templates: [{ pattern, example, exampleZh }] }` *(v1.4.1: 严格要求 `coreRuleZh` 非空，且 `breakdown` / `chinglish` / `templates` 均为数组并各自至少含 1 条有效项，否则显式抛错)*
+13. `generateGrammarQuiz` -> `{ questions: [{ prompt, options, answer, explanationZh }] }` *(v1.4.1: 1–3 道选择微测验；严禁静默丢弃坏题，选项须无大小写重复且 `answer` 精确匹配选项，否则显式抛错)*
 
 **错误分类契约**：
 - 缺非本地 API Key 抛出带 `err.code = "CONFIG_MISSING"` 的错误；
@@ -341,7 +342,7 @@ d:\App\english study\
 ### 4.6 坚果云 WebDAV 云同步代理与合并契约（v1.1.0 提案新增）
 
 1. **统一合并函数 `mergeStates(local, remote)`（同时驱动 `importJSON("merge")` 与 `SyncAdapter.syncNow()`）**：
-   - **`tombstones`**：五个集合各自按条目取较新删除时间戳 `Math.max(localTs, remoteTs)`，并剔除超过 30 天的过期标记。
+   - **`tombstones`**：六个集合（`words` / `articles` / `sentenceLogs` / `weakTags` / `memoryNotes` / `grammarProgress`）各自按条目取较新删除时间戳 `Math.max(localTs, remoteTs)`，并剔除超过 30 天的过期标记；所有对象键须过滤 `__proto__` / `constructor` / `prototype`。
    - **`words` / `articles` / `sentenceLogs`**：按唯一 `key` / `id` 执行 Last-Write-Wins（`updatedAt` 较新者胜出）；若 `tombstoneTs >= item.updatedAt` 则从结果删除，若 `item.updatedAt > tombstoneTs` 则保留条目并清除对应 tombstone。
    - **`profile` 成绩分数**（`vocabScore`、`grammarScore`、`outputScore`、`vocabStreak`、`vocabWrongStreak`）：比较 `profile.scoresUpdatedAt`，时间戳较新的一侧整体胜出（手动校准降级不会被旧设备高分覆盖）。
    - **`profile` 连续学习与今日计数**（`lastStudyDate`、`streakDays`、`todayDate`、`todayLearnedCount`）：
@@ -415,4 +416,5 @@ d:\App\english study\
 | `v1.3.3` | 2026-12-22 | Gemini 4 Helium | 词库紧凑列表行与每页 30 词分页优化（纯展示与分页，零 Schema 与公开契约变更） | `index.html`、`css/style.css`、`js/modules/vocab.js`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md` | 已实现并验收（`81d7a39`） |
 | `v1.3.4` | 2026-12-22 | Gemini 4 Helium | 识词/贴词纠错与防漏词：升级 `extractWordsFromImage` 逐行原文抄录、`totalVisible` 与 `unreadable` 模糊占位；新增 `EL.LLM.auditWords` 主文本模型拼写与词义核对（高亮建议、采纳/忽略、一键采纳、失败显式报错）；提高压缩清晰度至 `1920px`、支持原图点击放大对照弹窗与补拍追加；零 Schema v1 变更 | `DESIGN_AND_TECH_SPEC.md`、`index.html`、`js/llm.js`、`js/modules/vocab.js`、`css/style.css`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md` | 已实现并验收（`cb8112d`） |
 | `v1.3.5` | 2026-12-22 | Gemini 4 Helium | 短文选词修复、全文点词查义与短语双通道查询：短文高亮由 `<button>` 改为纯可选中内联 `<span>` 并绑定词尾标点防孤行；新增 `EL.LLM.lookupTermInContext` 语境查词与内存缓存；支持任意单词点查（词库秒开 / AI 补全 / 突出本句义 / 加入词库 / 去造句）及短语查询（原生划词底部条 + 弹窗内左右扩词）；零 Schema v1 变更 | `DESIGN_AND_TECH_SPEC.md`、`index.html`、`js/llm.js`、`js/modules/vocab.js`、`css/style.css`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md` | 已实现并验收（`009456e`） |
-| `v1.4.0` | 2026-12-24 | Gemini 4 Helium | Phase 2 实用语法模块落地：新增 `EL.Grammar`（`js/modules/grammar.js`）与底栏/侧栏 5 项导航；短文卡片手动触发「抽取语法」（`sourceSentence` 原文存在性硬校验防幻觉、缓存至 `article.grammarPoints`）；内置 18 项常用语法地图、AI 讲义/中式对比/句型模板/3 题微测验；启用 `grammarScore` 与 `grammarProgress`（向后兼容 `Schema v1` + 云同步 LWW/tombstones）；造句模块支持词+语法双目标练习 | `DESIGN_AND_TECH_SPEC.md`、`index.html`、`css/style.css`、`js/store.js`、`js/adaptive.js`、`js/llm.js`、`js/modules/vocab.js`、`js/modules/grammar.js`、`js/modules/sentence.js`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md` | 用户已批准方案执行中 |
+| `v1.4.0` | 2026-12-24 | Gemini 4 Helium | Phase 2 实用语法模块落地：新增 `EL.Grammar`（`js/modules/grammar.js`）与底栏/侧栏 5 项导航；短文卡片手动触发「抽取语法」（`sourceSentence` 原文存在性硬校验、缓存至 `article.grammarPoints`）；内置 18 项常用语法地图、AI 讲义/中式对比/句型模板/3 题微测验；启用 `grammarScore` 与 `grammarProgress`（向后兼容 `Schema v1` + 云同步 LWW/tombstones）；造句模块支持词+语法双目标练习 | `DESIGN_AND_TECH_SPEC.md`、`index.html`、`css/style.css`、`js/store.js`、`js/adaptive.js`、`js/llm.js`、`js/modules/vocab.js`、`js/modules/grammar.js`、`js/modules/sentence.js`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md` | 已实现（`a00b91b`），审计阻断项由 `v1.4.1` 修复 |
+| `v1.4.1` | 2026-12-24 | Gemini 4 Helium | 修复 `v1.4.0` 审计阻断项 1–7 与非阻断项 1–5：`EL.Grammar` 新增 `onLeave()` 防异步覆写 `#view-root`、切文章取消并发抽取、`clearAll` 后清空内存残留；`extractGrammarFromArticle` 加强词数/词边界校验与稳定 ID；`generateGrammarLesson` / `generateGrammarQuiz` 严禁静默返回空数组/丢弃坏题；`store.js` 防 `__proto__` 污染并派发 `wordnote:cleared`；修复 `.grid-3` 卡片错位并恢复看板复习入口、校准 `grammarScore`、同步文档与 `?v=1.4.1` | `DESIGN_AND_TECH_SPEC.md`、`index.html`、`css/style.css`、`js/store.js`、`js/llm.js`、`js/modules/grammar.js`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md` | 已实现，交回审计复审 |

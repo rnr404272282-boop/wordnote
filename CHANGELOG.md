@@ -9,7 +9,8 @@
 
 | 版本 | 日期 | Git 标签 | 关联提交 | Schema | 核心主题 |
 | :--- | :--- | :--- | :--- | :---: | :--- |
-| **v1.4.0** | 2026-12-24 | `v1.4.0` | 本次提交 | `v1` | Phase 2 实用语法模块（`EL.Grammar`、文中抽真句+原句硬校验、18 项常用语法地图、讲义/中式对比/3 题微测验、双目标造句、5 项底栏与 `grammarProgress` 同步） |
+| **v1.4.1** | 2026-12-24 | `v1.4.1` | 本次提交 | `v1` | 修复 `v1.4.0` 审计阻断项 1–7 与非阻断项 1–5（异步切页守卫、并发切文、清库残留、原句词边界校验、防原型污染、卡片对齐与文档同步） |
+| **v1.4.0** | 2026-12-24 | `v1.4.0` | `a00b91b` | `v1` | Phase 2 实用语法模块（`EL.Grammar`、文中抽真句+原句硬校验、18 项常用语法地图、讲义/中式对比/3 题微测验、双目标造句、5 项底栏与 `grammarProgress` 同步） |
 | **v1.3.5** | 2026-12-22 | `v1.3.5` | `009456e` | `v1` | 修复短文 iOS 选词与标点孤行（纯内联可选中 `span` + 标点不换行），支持全文任意词点查与短语双通道查询（`lookupTermInContext`） |
 | **v1.3.4** | 2026-12-22 | `v1.3.4` | `cb8112d` | `v1` | 识词/贴词双阶段纠错（`auditWords`）与防漏词（原文抄录、`totalVisible`、模糊占位、1920px 压缩、点图放大与补拍追加） |
 | **v1.3.3** | 2026-12-22 | `v1.3.3` | `81d7a39`, `0e05868` | `v1` | 词库改为紧凑列表行（单卡分隔线）+ 每页 30 词分页，搜索/筛选自动回第 1 页并保焦 |
@@ -27,10 +28,10 @@
 **常用版本比对与回滚命令**：
 ```powershell
 # 查看各里程碑差异摘要
-git diff baseline-phase1-audit-fix1..v1.4.0 --stat
+git diff baseline-phase1-audit-fix1..v1.4.1 --stat
 
 # 切换到指定历史基线查看或回滚
-git checkout v1.4.0
+git checkout v1.4.1
 ```
 
 ---
@@ -39,6 +40,25 @@ git checkout v1.4.0
 
 - **Phase 2**：实用语法模块（`EL.Grammar`）、词+语法双目标造句联动、网页原生 `SpeechRecognition` 语音输入、短文阅读理解题。
 - **Phase 3**：基于 GitHub Gist 的免费跨端云同步（替换 `EL.Store.SyncAdapter` 占位）、Service Worker 离线缓存完善、成长趋势可视化。
+
+---
+
+## [v1.4.1] - 2026-12-24 · `v1.4.1`
+
+> **定位**：精准收口 `v1.4.0`（`a00b91b`）审计窗口出具的全部 **7 项阻断项 + 5 项非阻断警告**；`Schema v1` 零变更，`EL.Grammar` 按契约规范新增 `onLeave()`。
+
+### 修复清单
+- **阻断 1（T1/T2 异步切页覆写 `#view-root`）**：`EL.Grammar` 新增 `onLeave()` 与 `isActiveView` 守卫，`app.js navigate()` 离开 `grammar` 时主动取消在途抽取/讲义/测验渲染。
+- **阻断 2（T3 切换文章并发串扰）**：`openFromArticle()` 与 `#gram-article-select` 切换时递增 `extractRunId` 并重置 `isExtracting / extractError / extractDroppedCount`。
+- **阻断 3（T4 `clearAll()` 内存残留）**：`store.js clearAll()` 派发 `wordnote:cleared` 触发 `EL.Grammar` 全量清空私有缓存（同时保留未收藏临时文章能力）；`app.js #btn-clear-data` 同步兜底调用 `EL.Grammar.onLeave()`。
+- **阻断 4（T5 原句校验过弱）**：`extractGrammarFromArticle` 增加最短句长/词数门禁（`词数 >= 3 && (词数 >= 4 || 长度 >= 16)`）与首尾词边界匹配，彻底拦截 `"a"`、`"he called"` 等伪句。
+- **阻断 5（T6 讲义静默空数组）**：`generateGrammarLesson` 严格校验 `breakdown / chinglish / templates` 均为数组且各自至少含 1 条有效项，否则显式抛错。
+- **阻断 6（T8 `__proto__` 原型链污染）**：`store.js` 新增 `isSafeKey` 过滤 `__proto__ / constructor / prototype`，覆盖 `normalizeState`、`normalizeTombstones` 与 `mergeStates`。
+- **阻断 7（看板 3 卡错位 14px）**：`css/style.css` 新增 `.grid-2 > .card + .card, .grid-3 > .card + .card { margin-top: 0; }`，并将 `.grid-3` 三列断点延后至 `@media (min-width: 1024px)`。
+- **非阻断项 1–5（T7/T9/T10/T11/T12）**：`generateGrammarQuiz` 严禁静默丢坏题并拒绝大小写重复选项；看板恢复 `02 复习与听写` 并保留 `读短文` 入口；`#btn-apply-cefr` 同步校准 `grammarScore`；语法 ID 去掉位置序号改为稳定 `"artg_" + slug`；同步 `DESIGN_AND_TECH_SPEC.md` §3.1/§3.2/§4.3/§4.4/§4.6/§6 及 `?v=1.4.1`。
+
+### 涉及文件
+- `DESIGN_AND_TECH_SPEC.md`、`index.html`、`css/style.css`、`js/store.js`、`js/llm.js`、`js/modules/grammar.js`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md`
 
 ---
 

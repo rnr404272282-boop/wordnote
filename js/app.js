@@ -21,7 +21,7 @@
     settings: "设置"
   };
 
-  const APP_VERSION = "v1.4.0";
+  const APP_VERSION = "v1.4.1";
   const APP_RELEASE_DATE = "2026-12-24";
 
   function formatSyncTime(ts) {
@@ -150,7 +150,7 @@
           </div>
           <div class="row-between hint">
             <span>动态练习分 ${vocabCefr.score}/100</span>
-            <span>已学 ${allWords.length} 词 · 待复习 ${dueWords.length} 词</span>
+            <span>已学 ${allWords.length} 词 · <button type="button" class="btn btn-sm btn-ghost" style="min-height:22px;padding:0 4px;font-size:12px;" data-dash-vocab="article">读短文</button></span>
           </div>
         </div>
 
@@ -187,12 +187,12 @@
         <button type="button" class="action-card" data-dash-vocab="learn">
           <span class="action-step">01</span>
           <span class="action-title">学新词</span>
-          <span class="action-desc">拍照识词，拆篇读短文再闪卡</span>
+          <span class="action-desc">拍词、读短文再闪卡</span>
         </button>
-        <button type="button" class="action-card" data-dash-vocab="article">
+        <button type="button" class="action-card" data-dash-vocab="review">
           <span class="action-step">02</span>
-          <span class="action-title">读短文</span>
-          <span class="action-desc">点任意词查义，也可划词查短语</span>
+          <span class="action-title">复习与听写</span>
+          <span class="action-desc">待复习 ${dueWords.length} 词</span>
         </button>
         <button type="button" class="action-card" data-dash-nav="grammar">
           <span class="action-step">03</span>
@@ -662,6 +662,7 @@
       const seed = EL.Adaptive.cefrToSeedScore(lv);
       const prof = EL.Store.getState().profile;
       prof.vocabScore = seed;
+      prof.grammarScore = seed;
       prof.outputScore = seed;
       prof.scoresUpdatedAt = Date.now();
       await EL.Store.save();
@@ -791,6 +792,9 @@
     container.querySelector("#btn-clear-data").addEventListener("click", async () => {
       if (!window.confirm("确定清空所有单词、短文、造句记录和备忘吗？建议先导出备份。")) return;
       await EL.Store.clearAll();
+      if (EL.Grammar && typeof EL.Grammar.onLeave === "function") {
+        EL.Grammar.onLeave();
+      }
       updateChrome();
       toast("已清空本地数据", "success");
       renderSettings(container);
@@ -800,6 +804,9 @@
   function navigate(view) {
     if (currentView === "vocab" && view !== "vocab" && EL.Vocab.onLeave) {
       EL.Vocab.onLeave();
+    }
+    if (currentView === "grammar" && view !== "grammar" && EL.Grammar && EL.Grammar.onLeave) {
+      EL.Grammar.onLeave();
     }
     currentView = VIEW_TITLES[view] ? view : "dashboard";
     updateChrome();

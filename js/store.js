@@ -178,6 +178,10 @@
     });
   }
 
+  function isSafeKey(k) {
+    return typeof k === "string" && k.length > 0 && k !== "__proto__" && k !== "constructor" && k !== "prototype";
+  }
+
   function normalizeTombstones(raw) {
     const out = emptyTombstones();
     if (!raw || typeof raw !== "object") return out;
@@ -186,6 +190,7 @@
       const src = raw[bucket];
       if (!src || typeof src !== "object") return;
       Object.keys(src).forEach((k) => {
+        if (!isSafeKey(k)) return;
         const ts = Math.floor(finiteOr(src[k], 0));
         if (ts > 0 && ts >= cutoff) {
           out[bucket][k] = ts;
@@ -213,10 +218,11 @@
         ? raw.grammarProgress
         : {};
     Object.keys(rawGrammar).forEach((gid) => {
+      if (!isSafeKey(gid) || !Object.prototype.hasOwnProperty.call(rawGrammar, gid)) return;
       const g = rawGrammar[gid];
       if (!g || typeof g !== "object") return;
       const cleanId = String(g.id || gid).trim();
-      if (!cleanId) return;
+      if (!isSafeKey(cleanId)) return;
       merged.grammarProgress[cleanId] = {
         id: cleanId,
         title: String(g.title || cleanId).trim().slice(0, 80),
@@ -298,6 +304,7 @@
         ...Object.keys(remote.tombstones[bucket] || {})
       ]);
       keys.forEach((k) => {
+        if (!isSafeKey(k)) return;
         const ts = Math.max(
           Math.floor(finiteOr(local.tombstones[bucket][k], 0)),
           Math.floor(finiteOr(remote.tombstones[bucket][k], 0))
@@ -357,8 +364,13 @@
       ...Object.keys(remote.grammarProgress || {})
     ]);
     gpKeys.forEach((gid) => {
-      const l = local.grammarProgress && local.grammarProgress[gid];
-      const r = remote.grammarProgress && remote.grammarProgress[gid];
+      if (!isSafeKey(gid)) return;
+      const l = local.grammarProgress && Object.prototype.hasOwnProperty.call(local.grammarProgress, gid)
+        ? local.grammarProgress[gid]
+        : null;
+      const r = remote.grammarProgress && Object.prototype.hasOwnProperty.call(remote.grammarProgress, gid)
+        ? remote.grammarProgress[gid]
+        : null;
       let chosen = null;
       if (l && !r) chosen = cloneState(l);
       else if (r && !l) chosen = cloneState(r);
@@ -830,6 +842,11 @@
       syncStatus.lastSyncAt = 0;
       syncStatus.lastError = "";
       await persistState({ skipSync: true });
+      if (typeof window !== "undefined" && typeof window.dispatchEvent === "function" && typeof CustomEvent === "function") {
+        try {
+          window.dispatchEvent(new CustomEvent("wordnote:cleared"));
+        } catch (_) {}
+      }
     },
 
     async loadSampleData() {
