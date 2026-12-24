@@ -21,7 +21,7 @@
     "dailyNewGoal",
     "theme"
   ];
-  const TOMBSTONE_BUCKETS = ["words", "articles", "sentenceLogs", "weakTags", "memoryNotes"];
+  const TOMBSTONE_BUCKETS = ["words", "articles", "sentenceLogs", "weakTags", "memoryNotes", "grammarProgress"];
 
   EL.escapeHtml = function escapeHtml(str) {
     return String(str == null ? "" : str)
@@ -46,7 +46,8 @@
       articles: {},
       sentenceLogs: {},
       weakTags: {},
-      memoryNotes: {}
+      memoryNotes: {},
+      grammarProgress: {}
     };
   }
 
@@ -91,6 +92,7 @@
       words: {},
       articles: [],
       sentenceLogs: [],
+      grammarProgress: {},
       tombstones: emptyTombstones()
     };
   }
@@ -203,8 +205,31 @@
       words: raw.words && typeof raw.words === "object" ? raw.words : {},
       articles: Array.isArray(raw.articles) ? raw.articles : [],
       sentenceLogs: Array.isArray(raw.sentenceLogs) ? raw.sentenceLogs : [],
+      grammarProgress: {},
       tombstones: normalizeTombstones(raw.tombstones)
     };
+    const rawGrammar =
+      raw.grammarProgress && typeof raw.grammarProgress === "object" && !Array.isArray(raw.grammarProgress)
+        ? raw.grammarProgress
+        : {};
+    Object.keys(rawGrammar).forEach((gid) => {
+      const g = rawGrammar[gid];
+      if (!g || typeof g !== "object") return;
+      const cleanId = String(g.id || gid).trim();
+      if (!cleanId) return;
+      merged.grammarProgress[cleanId] = {
+        id: cleanId,
+        title: String(g.title || cleanId).trim().slice(0, 80),
+        formula: String(g.formula || "").trim().slice(0, 120),
+        source: g.source === "article" ? "article" : "map",
+        status: g.status === "mastered" ? "mastered" : "learning",
+        reps: Math.max(0, Math.floor(finiteOr(g.reps, 0))),
+        correct: Math.max(0, Math.floor(finiteOr(g.correct, 0))),
+        wrong: Math.max(0, Math.floor(finiteOr(g.wrong, 0))),
+        lastPracticedAt: Math.max(0, Math.floor(finiteOr(g.lastPracticedAt, 0))),
+        updatedAt: Math.max(0, Math.floor(finiteOr(g.updatedAt, 0)))
+      };
+    });
     merged.settings.sync = Object.assign({}, base.settings.sync, (raw.settings && raw.settings.sync) || {});
     merged.settings.sync.workerUrl = String(merged.settings.sync.workerUrl || "").trim();
     merged.settings.sync.syncToken = String(merged.settings.sync.syncToken || "").trim();
@@ -325,6 +350,29 @@
     const articles = mergeCollectionById(local.articles, remote.articles, "articles", 40);
     const sentenceLogs = mergeCollectionById(local.sentenceLogs, remote.sentenceLogs, "sentenceLogs", 80);
 
+    // 3b. Merge grammarProgress (LWW by id + tombstones)
+    const grammarProgress = {};
+    const gpKeys = new Set([
+      ...Object.keys(local.grammarProgress || {}),
+      ...Object.keys(remote.grammarProgress || {})
+    ]);
+    gpKeys.forEach((gid) => {
+      const l = local.grammarProgress && local.grammarProgress[gid];
+      const r = remote.grammarProgress && remote.grammarProgress[gid];
+      let chosen = null;
+      if (l && !r) chosen = cloneState(l);
+      else if (r && !l) chosen = cloneState(r);
+      else if (l && r) {
+        chosen = cloneState((r.updatedAt || 0) >= (l.updatedAt || 0) ? r : l);
+      }
+      if (!chosen) return;
+      const itemTs = Math.floor(finiteOr(chosen.updatedAt || chosen.lastPracticedAt, 0));
+      const delTs = tombstones.grammarProgress[gid] || 0;
+      if (delTs > 0 && delTs >= itemTs) return;
+      if (delTs > 0 && itemTs > delTs) delete tombstones.grammarProgress[gid];
+      grammarProgress[gid] = chosen;
+    });
+
     // 4. Merge profile scores (scoresUpdatedAt LWW)
     const profile = cloneState(local.profile);
     const lScoreTs = local.profile.scoresUpdatedAt || 0;
@@ -428,6 +476,7 @@
       words,
       articles,
       sentenceLogs,
+      grammarProgress,
       tombstones
     };
   }

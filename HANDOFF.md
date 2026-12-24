@@ -639,6 +639,37 @@
   - `errorCount: 0`；设置页「关于」显示 `v1.3.5 · 2026-12-22`；`.article-body` 内 `<button>` 数量 `0`；
   - 桌面 `1280/1280`、手机 `390/390` 零溢出；`made porridge` 选区自然连续、`relief.` 标点同行不掉行；`#article-sel-bar` 精确停靠在底栏上方（`barBottom: 770 <= navTop: 780`）；`短语详情` 弹窗、`本句中`、`+ for / + to` 扩词与 `加入词库` 全部通过。
 
+---
+
+## 二十、阶段交接记录：v1.4.0 Phase 2 实用语法模块与双目标造句（2026-12-24 · 模型：Gemini 4 Helium）
+
+### [规则 3 · 范围锁定]
+- **本次允许修改的文件白名单（用户已确认「全按推荐」）**：
+  - `DESIGN_AND_TECH_SPEC.md`、`index.html`、`css/style.css`、`js/store.js`、`js/adaptive.js`、`js/llm.js`、`js/modules/vocab.js`、`js/modules/grammar.js`（新增）、`js/modules/sentence.js`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md`
+- **未触碰文件**：`AGENTS.md`、`manifest.json`、`js/speech.js`、`sync-worker/*`。
+
+### [规则 5 · 交接状态与基线]
+- **可回滚基线**：分支 `main`，标签 `v1.4.0`（上一基线 `v1.3.5` / `009456e`）。
+- **已完成项**：
+  1. 先按规则 2 更新 `DESIGN_AND_TECH_SPEC.md` 至 `v1.4.0`（登记 `grammarProgress`、`tombstones.grammarProgress`、`"grammar"` 路由、`grammar.js` 加载顺序、`EL.Grammar` / `EL.Adaptive.recordGrammarResult` / `EL.LLM` 3 导出 / `EL.Sentence.launchWithGrammar`）；
+  2. `js/store.js` & `js/adaptive.js`：向后兼容补齐 `grammarProgress` 初始化与 `mergeStates` LWW/软删除；启用 `recordGrammarResult`（阻尼加分/答错扣 `0.9` 并写 `weakTags`/达标标 `mastered`）及 `Grammar CEFR` 画像注入；
+  3. `js/llm.js`：新增 `extractGrammarFromArticle`（强校验 `sourceSentence` 存在原文并过滤幻觉项）、`generateGrammarLesson`、`generateGrammarQuiz`（答案必在选项中）；`evaluateSentence` 透传可选 `targetGrammar`；
+  4. 新增 `js/modules/grammar.js`（`EL.Grammar`：短文抽语法缓存、18 项常用语法清单、讲义缓存与微测验、一键带入造句），并在 `vocab.js` / `sentence.js` / `app.js` / `index.html` / `css/style.css` 完成串联与 5 项底栏适配（`?v=1.4.0`）。
+- **未完成项 / 下阶段（`v1.4.1`）**：
+  - `SpeechRecognition` 网页语音输入与短文阅读理解题；
+  - 手机直连 `*.workers.dev` 同步排查（待用户反馈 `/state` 测试结果）。
+- **已知风险**：真实线上模型抽取 `sourceSentence` 的逐字遵循度与讲义精简度待用户实测观察。
+
+### [规则 7 · 验收留证]
+- **静态语法与表情扫描**：`node --check` 全部 8 个 JS 文件通过（`NODE_CHECK_ALL_8_PASSED`）；全部 7 个核心/业务 JS 均为 `NO_EMOJI`。
+- **自动化测试（11 套全通过，退出码 `0`）**：
+  - 新增 `verify_grammar.js` → `ALL_GRAMMAR_ASSERTIONS_PASSED`（旧备份兼容、`sourceSentence` 硬校验拦截幻觉与全错抛错、讲义/测验 Schema 校验、`recordGrammarResult` 记分与 `mastered`、`mergeStates` LWW/tombstones、18 项语法清单、文章缓存、讲义缓存、微测验、`launchWithGrammar` 与 `evaluateSentence` 提示词联动）；
+  - `verify_article_lookup.js`、`verify_word_audit.js`、`verify_photo_vocab.js`、`verify_flashcard.js`、`verify_anti_inflation.js`、`verify_sync.js`、`verify_blockers.js`、`verify_unit.js`、`verify_contracts.js`（已更新 8 脚本加载顺序与全部新增公开导出）、`verify_worker.mjs` 全部通过。
+- **双视口真实 Chrome CDP 验证（`1280×800` + `390×844`）**：
+  - `errorCount: 0`；设置页「关于」显示 `v1.4.0 · 2026-12-24`；
+  - 侧栏与手机底栏均为 5 项（`今日 / 单词 / 语法 / 造句 / 设置`），`wrappedNav: 0`，桌面 `1280/1280` 与手机 `390/390` 零溢出；
+  - `抽取语法 → 过滤 1 条幻觉句 → 缓存 1 项 → 详讲义 → 答对微测验（grammarScore 28→29）→ 带入造句显示目标语法` 全链路通过。
+
 
 
 

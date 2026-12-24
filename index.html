@@ -8,7 +8,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <title>WordNote · 英语笔记</title>
   <link rel="manifest" href="./manifest.json" />
-  <link rel="stylesheet" href="./css/style.css?v=1.3.5" />
+  <link rel="stylesheet" href="./css/style.css?v=1.4.0" />
 </head>
 <body>
   <div class="app-shell">
@@ -30,6 +30,10 @@
         <button class="nav-btn" data-nav="vocab" type="button">
           <svg class="nav-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
           <span class="nav-txt">单词</span>
+        </button>
+        <button class="nav-btn" data-nav="grammar" type="button">
+          <svg class="nav-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16"/><path d="M4 12h10"/><path d="M4 18h14"/><circle cx="18" cy="12" r="2"/></svg>
+          <span class="nav-txt">语法</span>
         </button>
         <button class="nav-btn" data-nav="sentence" type="button">
           <svg class="nav-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
@@ -97,6 +101,10 @@
         <svg class="nav-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
         <span class="bnav-txt">单词</span>
       </button>
+      <button class="bnav-btn" data-nav="grammar" type="button">
+        <svg class="nav-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16"/><path d="M4 12h10"/><path d="M4 18h14"/><circle cx="18" cy="12" r="2"/></svg>
+        <span class="bnav-txt">语法</span>
+      </button>
       <button class="bnav-btn" data-nav="sentence" type="button">
         <svg class="nav-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
         <span class="bnav-txt">造句</span>
@@ -113,12 +121,13 @@
   <div id="toast-root" class="toast-root" aria-live="assertive"></div>
 
   <!-- Classic defer scripts in exact dependency order (works on file:// & static hosting) -->
-  <script defer src="./js/store.js?v=1.3.5"></script>
-  <script defer src="./js/adaptive.js?v=1.3.5"></script>
-  <script defer src="./js/speech.js?v=1.3.5"></script>
-  <script defer src="./js/llm.js?v=1.3.5"></script>
-  <script defer src="./js/modules/vocab.js?v=1.3.5"></script>
-  <script defer src="./js/modules/sentence.js?v=1.3.5"></script>
-  <script defer src="./js/app.js?v=1.3.5"></script>
+  <script defer src="./js/store.js?v=1.4.0"></script>
+  <script defer src="./js/adaptive.js?v=1.4.0"></script>
+  <script defer src="./js/speech.js?v=1.4.0"></script>
+  <script defer src="./js/llm.js?v=1.4.0"></script>
+  <script defer src="./js/modules/vocab.js?v=1.4.0"></script>
+  <script defer src="./js/modules/sentence.js?v=1.4.0"></script>
+  <script defer src="./js/modules/grammar.js?v=1.4.0"></script>
+  <script defer src="./js/app.js?v=1.4.0"></script>
 </body>
 </html>

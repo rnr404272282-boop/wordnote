@@ -9,7 +9,8 @@
 
 | 版本 | 日期 | Git 标签 | 关联提交 | Schema | 核心主题 |
 | :--- | :--- | :--- | :--- | :---: | :--- |
-| **v1.3.5** | 2026-12-22 | `v1.3.5` | 本次提交 | `v1` | 修复短文 iOS 选词与标点孤行（纯内联可选中 `span` + 标点不换行），支持全文任意词点查与短语双通道查询（`lookupTermInContext`） |
+| **v1.4.0** | 2026-12-24 | `v1.4.0` | 本次提交 | `v1` | Phase 2 实用语法模块（`EL.Grammar`、文中抽真句+原句硬校验、18 项常用语法地图、讲义/中式对比/3 题微测验、双目标造句、5 项底栏与 `grammarProgress` 同步） |
+| **v1.3.5** | 2026-12-22 | `v1.3.5` | `009456e` | `v1` | 修复短文 iOS 选词与标点孤行（纯内联可选中 `span` + 标点不换行），支持全文任意词点查与短语双通道查询（`lookupTermInContext`） |
 | **v1.3.4** | 2026-12-22 | `v1.3.4` | `cb8112d` | `v1` | 识词/贴词双阶段纠错（`auditWords`）与防漏词（原文抄录、`totalVisible`、模糊占位、1920px 压缩、点图放大与补拍追加） |
 | **v1.3.3** | 2026-12-22 | `v1.3.3` | `81d7a39`, `0e05868` | `v1` | 词库改为紧凑列表行（单卡分隔线）+ 每页 30 词分页，搜索/筛选自动回第 1 页并保焦 |
 | **v1.3.2** | 2026-12-22 | `v1.3.2` | `c961865`, `f654b3c` | `v1` | 短文默认不保存（仅驻留会话内存），新增「收藏 / 已收藏」切换与「已收藏短文」清空全部 |
@@ -26,10 +27,10 @@
 **常用版本比对与回滚命令**：
 ```powershell
 # 查看各里程碑差异摘要
-git diff baseline-phase1-audit-fix1..v1.3.5 --stat
+git diff baseline-phase1-audit-fix1..v1.4.0 --stat
 
 # 切换到指定历史基线查看或回滚
-git checkout v1.3.5
+git checkout v1.4.0
 ```
 
 ---
@@ -38,6 +39,24 @@ git checkout v1.3.5
 
 - **Phase 2**：实用语法模块（`EL.Grammar`）、词+语法双目标造句联动、网页原生 `SpeechRecognition` 语音输入、短文阅读理解题。
 - **Phase 3**：基于 GitHub Gist 的免费跨端云同步（替换 `EL.Store.SyncAdapter` 占位）、Service Worker 离线缓存完善、成长趋势可视化。
+
+---
+
+## [v1.4.0] - 2026-12-24 · `v1.4.0`
+
+> **定位**：Phase 2 核心交付——从短文真实句子学语法，练完直接与目标词联动造句；向后兼容扩展 `Schema v1`（`grammarProgress`），旧备份无损导入。
+
+### 新增与改进
+- **实用语法模块 `EL.Grammar`**（`js/modules/grammar.js`、`css/style.css`）：
+  - **文中抽语法 + 原句硬校验**（`EL.LLM.extractGrammarFromArticle`）：短文卡片新增手动「抽取语法」按钮；强制校验每条 `sourceSentence` 必须真实存在于原文（自动过滤幻觉句并诚实提示，全未匹配则抛错）；抽取结果缓存至 `article.grammarPoints`（已收藏短文持久化同步，未收藏短文留内存）。
+  - **实用语法清单（18 项）**：覆盖时态与语态、介词与冠词、非谓语动词、常用从句、口语高频结构五大类，没读短文也能按需学习。
+  - **讲义与微测验**（`generateGrammarLesson`、`generateGrammarQuiz`）：结构拆解、中式误区 vs 地道表达、可直接套用句型（含 `跟读`）、3 题微测验；结果通过 `EL.Adaptive.recordGrammarResult` 更新 `grammarScore`、`grammarProgress` 与 `weakTags`，并注入 `buildLearnerContext()`。
+- **双目标造句联动**（`js/modules/sentence.js`）：新增 `EL.Sentence.launchWithGrammar(grammarPoint, wordKeys)`（保留既有 `launchWithWords` 签名），造句页展示「目标语法」公式/模板并传入 `evaluateSentence`。
+- **5 项导航与看板对齐**（`index.html`、`js/app.js`）：侧栏与手机底栏扩展为 `今日 / 单词 / 语法 / 造句 / 设置`（`390px` 零换行零溢出），看板新增「估算语法等级」卡片；`APP_VERSION = "v1.4.0"`，`index.html` 资源升至 `?v=1.4.0`。
+- **向后兼容存储与云同步**（`js/store.js`）：新增 `grammarProgress` 与 `tombstones.grammarProgress`，纳入 `mergeStates` LWW 与 30 天软删除合并。
+
+### 涉及文件
+- `DESIGN_AND_TECH_SPEC.md`、`index.html`、`css/style.css`、`js/store.js`、`js/adaptive.js`、`js/llm.js`、`js/modules/vocab.js`、`js/modules/grammar.js`（新增）、`js/modules/sentence.js`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md`
 
 ---
 

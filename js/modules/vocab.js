@@ -2913,7 +2913,12 @@
 
               <div class="row-between" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);">
                 <span class="hint">${currentIsSaved ? "已保存在「已收藏短文」。" : "当前短文默认不保存，点右上角「收藏」可留存。"}</span>
-                <button type="button" class="btn btn-primary btn-sm" id="btn-art-to-sentence">用这些词造句</button>
+                <div class="row">
+                  <button type="button" class="btn btn-soft btn-sm" id="btn-art-to-grammar">
+                    ${current.grammarPoints && current.grammarPoints.length ? `看语法 (${current.grammarPoints.length})` : "抽取语法"}
+                  </button>
+                  <button type="button" class="btn btn-primary btn-sm" id="btn-art-to-sentence">用这些词造句</button>
+                </div>
               </div>
             </div>`
           : activeBatch && activeBatch.partStatuses.some((ps) => ps.status === "loading" || ps.status === "pending")
@@ -4245,6 +4250,15 @@
       transBtn.addEventListener("click", () => {
         showTranslation = !showTranslation;
         renderCurrent();
+      });
+    }
+
+    const artToGramBtn = rootEl.querySelector("#btn-art-to-grammar");
+    if (artToGramBtn) {
+      artToGramBtn.addEventListener("click", () => {
+        const current = getActiveArticle();
+        if (!current || !EL.Grammar || typeof EL.Grammar.openFromArticle !== "function") return;
+        EL.Grammar.openFromArticle(current, { autoExtract: true });
       });
     }
 

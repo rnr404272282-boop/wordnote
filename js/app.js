@@ -3,7 +3,7 @@
 
   const EL = (global.EL = global.EL || {});
 
-  let currentView = "dashboard"; // "dashboard" | "vocab" | "sentence" | "settings"
+  let currentView = "dashboard"; // "dashboard" | "vocab" | "grammar" | "sentence" | "settings"
   let isTestingApi = false;
   let apiTestMessage = "";
   let showApiKey = false;
@@ -16,12 +16,13 @@
   const VIEW_TITLES = {
     dashboard: "今日",
     vocab: "单词",
+    grammar: "语法",
     sentence: "造句",
     settings: "设置"
   };
 
-  const APP_VERSION = "v1.3.5";
-  const APP_RELEASE_DATE = "2026-12-22";
+  const APP_VERSION = "v1.4.0";
+  const APP_RELEASE_DATE = "2026-12-24";
 
   function formatSyncTime(ts) {
     if (!ts) return "尚未同步";
@@ -103,7 +104,9 @@
     const settings = state.settings;
     const profile = state.profile;
     const vocabCefr = EL.Adaptive.scoreToCEFR(profile.vocabScore);
+    const gramCefr = EL.Adaptive.scoreToCEFR(profile.grammarScore);
     const outCefr = EL.Adaptive.scoreToCEFR(profile.outputScore);
+    const gramPracticed = Object.keys(state.grammarProgress || {}).length;
 
     const allWords = EL.Store.getAllWords();
     const todayWords = EL.Store.getTodayWords();
@@ -136,7 +139,7 @@
           : ""
       }
 
-      <div class="grid-2" style="margin-bottom:14px;">
+      <div class="grid-3" style="margin-bottom:14px;">
         <div class="card">
           <div class="row-between" style="margin-bottom:8px;">
             <strong>估算词汇等级</strong>
@@ -148,6 +151,20 @@
           <div class="row-between hint">
             <span>动态练习分 ${vocabCefr.score}/100</span>
             <span>已学 ${allWords.length} 词 · 待复习 ${dueWords.length} 词</span>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="row-between" style="margin-bottom:8px;">
+            <strong>估算语法等级</strong>
+            <span class="cefr-badge">${EL.escapeHtml(gramCefr.label)}</span>
+          </div>
+          <div class="progress-track" style="margin-bottom:6px;">
+            <div class="progress-fill" style="width:${gramCefr.score}%"></div>
+          </div>
+          <div class="row-between hint">
+            <span>动态练习分 ${gramCefr.score}/100</span>
+            <span>已练 ${gramPracticed} 项语法</span>
           </div>
         </div>
 
@@ -172,20 +189,20 @@
           <span class="action-title">学新词</span>
           <span class="action-desc">拍照识词，拆篇读短文再闪卡</span>
         </button>
-        <button type="button" class="action-card" data-dash-vocab="review">
-          <span class="action-step">02</span>
-          <span class="action-title">复习与听写</span>
-          <span class="action-desc">待复习 ${dueWords.length} 词</span>
-        </button>
         <button type="button" class="action-card" data-dash-vocab="article">
-          <span class="action-step">03</span>
+          <span class="action-step">02</span>
           <span class="action-title">读短文</span>
-          <span class="action-desc">用今天学的词生成阅读短文</span>
+          <span class="action-desc">点任意词查义，也可划词查短语</span>
+        </button>
+        <button type="button" class="action-card" data-dash-nav="grammar">
+          <span class="action-step">03</span>
+          <span class="action-title">学语法</span>
+          <span class="action-desc">从短文抽真句，已练 ${gramPracticed} 项</span>
         </button>
         <button type="button" class="action-card" data-dash-nav="sentence">
           <span class="action-step">04</span>
           <span class="action-title">造句练习</span>
-          <span class="action-desc">在真实语境里把词用出来</span>
+          <span class="action-desc">词与语法双目标实战造句</span>
         </button>
       </div>
 
@@ -791,6 +808,7 @@
     if (!root) return;
     if (currentView === "dashboard") renderDashboard(root);
     else if (currentView === "vocab") EL.Vocab.render(root);
+    else if (currentView === "grammar") EL.Grammar.render(root);
     else if (currentView === "sentence") EL.Sentence.render(root);
     else if (currentView === "settings") renderSettings(root);
   }

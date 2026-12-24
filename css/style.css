@@ -153,7 +153,7 @@ button:focus-visible,
   background: var(--surface);
   border-top: 1px solid var(--border);
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
 }
 
 .bnav-btn {
@@ -166,8 +166,9 @@ button:focus-visible,
   gap: 2px;
   min-height: 48px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 600;
+  white-space: nowrap;
   transition: color 0.15s ease;
 }
 
@@ -385,6 +386,12 @@ button:focus-visible,
   gap: 12px;
 }
 
+.grid-3 {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 12px;
+}
+
 .grid-4 {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
@@ -394,6 +401,10 @@ button:focus-visible,
 @media (min-width: 768px) {
   .grid-2 {
     grid-template-columns: repeat(2, 1fr);
+    gap: 14px;
+  }
+  .grid-3 {
+    grid-template-columns: repeat(3, 1fr);
     gap: 14px;
   }
   .grid-4 {
@@ -1937,4 +1948,77 @@ button:focus-visible,
     justify-content: space-between;
     flex-wrap: wrap;
   }
+}
+
+/* Phase 2: Practical Grammar Module (v1.4.0) */
+.grammar-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+}
+
+@media (min-width: 640px) {
+  .grammar-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+.grammar-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 12px;
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+
+.grammar-formula {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--primary);
+  background: var(--primary-soft);
+  padding: 4px 8px;
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+
+.grammar-source {
+  font-size: 13px;
+  color: var(--ink);
+  border-left: 3px solid var(--warn);
+  padding: 4px 8px;
+  background: var(--surface);
+  border-radius: 0 6px 6px 0;
+  overflow-wrap: anywhere;
+}
+
+.grammar-map-item {
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  text-align: left;
+  transition: border-color 0.12s ease, background 0.12s ease;
+  overflow-wrap: anywhere;
+}
+
+.grammar-map-item:hover {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.grammar-target-box {
+  border: 1px solid var(--success);
+  border-radius: var(--radius-sm);
+  background: var(--success-soft);
+  padding: 10px 12px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
 }

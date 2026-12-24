@@ -117,6 +117,7 @@
   let rootEl = null;
   let mode = "free"; // "free" | "dialogue"
   let targetWords = [];
+  let targetGrammar = null;
   let hasInitializedTargets = false;
   let scenarioIndex = 0;
   let customScenario = null;
@@ -384,6 +385,22 @@
           </div>
         </div>
 
+        ${
+          targetGrammar && targetGrammar.title
+            ? `<div class="grammar-target-box" style="margin-bottom:12px;">
+                <div class="row-between">
+                  <div>
+                    <span class="tag tag-success" style="margin-right:6px;">目标语法</span>
+                    <strong>${EL.escapeHtml(targetGrammar.title)}</strong>
+                  </div>
+                  <button type="button" class="btn btn-sm btn-ghost" id="btn-rm-sent-grammar" aria-label="移除目标语法">×</button>
+                </div>
+                ${targetGrammar.formula ? `<div class="hint" style="margin-top:4px;">公式：${EL.escapeHtml(targetGrammar.formula)}</div>` : ""}
+                ${targetGrammar.template ? `<div class="hint" style="margin-top:2px;">模板：${EL.escapeHtml(targetGrammar.template)}</div>` : ""}
+              </div>`
+            : ""
+        }
+
         <div class="scenario-box">
           <div class="row-between">
             <strong>${EL.escapeHtml(scenario.title)}</strong>
@@ -515,6 +532,14 @@
     const pickBtn = rootEl.querySelector("#btn-pick-sent-words");
     if (pickBtn) pickBtn.addEventListener("click", openWordPickerModal);
 
+    const rmGramBtn = rootEl.querySelector("#btn-rm-sent-grammar");
+    if (rmGramBtn) {
+      rmGramBtn.addEventListener("click", () => {
+        targetGrammar = null;
+        renderCurrent();
+      });
+    }
+
     const nextBuiltinBtn = rootEl.querySelector("#btn-next-builtin");
     if (nextBuiltinBtn) {
       nextBuiltinBtn.addEventListener("click", () => {
@@ -574,7 +599,8 @@
             userInput: text,
             targetWords,
             scenario,
-            mode
+            mode,
+            targetGrammar
           });
           const meta = await EL.Adaptive.recordSentenceResult(feedback, targetWords);
           await EL.Store.addSentenceLog({
@@ -645,6 +671,31 @@
       if (resolved.length) {
         targetWords = resolved.slice(0, 4);
       }
+      targetGrammar = null;
+      lastFeedback = null;
+      EL.App.navigate("sentence");
+    },
+
+    launchWithGrammar(grammarPoint, wordKeys) {
+      const resolved = (wordKeys || [])
+        .map((k) => {
+          const w = EL.Store.getWord(k);
+          return w ? w.word : String(k || "").trim();
+        })
+        .filter(Boolean);
+      hasInitializedTargets = true;
+      if (resolved.length) {
+        targetWords = resolved.slice(0, 4);
+      }
+      targetGrammar = grammarPoint && grammarPoint.title
+        ? {
+            id: String(grammarPoint.id || "").trim(),
+            title: String(grammarPoint.title).trim(),
+            formula: String(grammarPoint.formula || "").trim(),
+            template: String(grammarPoint.template || "").trim(),
+            sourceSentence: String(grammarPoint.sourceSentence || "").trim()
+          }
+        : null;
       lastFeedback = null;
       EL.App.navigate("sentence");
     }

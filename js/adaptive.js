@@ -263,6 +263,66 @@
       };
     },
 
+    async recordGrammarResult(grammarId, isCorrect, meta) {
+      const id = String(grammarId || "").trim();
+      if (!id) throw new Error("缺少语法点标识");
+      const m = meta && typeof meta === "object" ? meta : {};
+      const state = EL.Store.getState();
+      const profile = state.profile;
+      state.grammarProgress = state.grammarProgress || {};
+
+      const now = Date.now();
+      const oldScore = finiteOr(profile.grammarScore, 28);
+      const userBand = this.scoreToCEFR(oldScore).level;
+      const bandDamp = Object.prototype.hasOwnProperty.call(BAND_DAMP, userBand) ? BAND_DAMP[userBand] : 0.5;
+      const rawDelta = isCorrect ? round1(1.2 * bandDamp) : -0.9;
+      profile.grammarScore = round1(clamp(oldScore + rawDelta, 0, 100));
+      profile.scoresUpdatedAt = now;
+
+      const existing = state.grammarProgress[id] || {
+        id,
+        title: String(m.title || id).trim().slice(0, 80),
+        formula: String(m.formula || "").trim().slice(0, 120),
+        source: m.source === "article" ? "article" : "map",
+        status: "learning",
+        reps: 0,
+        correct: 0,
+        wrong: 0,
+        lastPracticedAt: 0,
+        updatedAt: 0
+      };
+      if (m.title) existing.title = String(m.title).trim().slice(0, 80);
+      if (m.formula) existing.formula = String(m.formula).trim().slice(0, 120);
+      existing.reps = (existing.reps || 0) + 1;
+      if (isCorrect) {
+        existing.correct = (existing.correct || 0) + 1;
+        if (existing.correct >= 3 && existing.correct >= (existing.wrong || 0) * 2) {
+          existing.status = "mastered";
+        }
+      } else {
+        existing.wrong = (existing.wrong || 0) + 1;
+        existing.status = "learning";
+        const tagKey = "grammar_" + id.toLowerCase().replace(/[^a-z0-9_]+/g, "_").slice(0, 32);
+        this.addWeakTag(tagKey, existing.title || "语法细节", m.example || existing.formula || "", true);
+      }
+      existing.lastPracticedAt = now;
+      existing.updatedAt = now;
+      state.grammarProgress[id] = existing;
+      if (state.tombstones && state.tombstones.grammarProgress && state.tombstones.grammarProgress[id] && now > state.tombstones.grammarProgress[id]) {
+        delete state.tombstones.grammarProgress[id];
+      }
+
+      EL.Store.recordStudyActivity(false);
+      await EL.Store.save();
+
+      return {
+        scoreDelta: round1(profile.grammarScore - oldScore),
+        newScore: profile.grammarScore,
+        cefr: this.scoreToCEFR(profile.grammarScore),
+        progress: existing
+      };
+    },
+
     addWeakTag(key, label, example, skipSave) {
       const k = String(key || "").trim();
       if (!k) return;
@@ -402,6 +462,7 @@
       const state = EL.Store.getState();
       const profile = state.profile;
       const vocabCefr = this.scoreToCEFR(profile.vocabScore);
+      const gramCefr = this.scoreToCEFR(profile.grammarScore);
       const outCefr = this.scoreToCEFR(profile.outputScore);
       const topWeak = this.getTopWeakTags(5)
         .map((t) => `${t.label}(${t.count})`)
@@ -409,7 +470,7 @@
       const notes = (profile.memoryNotes || []).slice(-5).join("; ");
 
       const lines = [
-        `Learner Profile -> Vocab CEFR: ${vocabCefr.level} (${vocabCefr.score}/100), Output CEFR: ${outCefr.level} (${outCefr.score}/100).`,
+        `Learner Profile -> Vocab CEFR: ${vocabCefr.level} (${vocabCefr.score}/100), Grammar CEFR: ${gramCefr.level} (${gramCefr.score}/100), Output CEFR: ${outCefr.level} (${outCefr.score}/100).`,
         `Preferred Accent: ${state.settings.accent === "en-GB" ? "British English (UK)" : "American English (US)"}.`
       ];
       if (topWeak) lines.push(`Frequent Weak Points: ${topWeak}.`);

@@ -866,6 +866,170 @@
       return res;
     },
 
+    async extractGrammarFromArticle({ articleTitle, articleContent }) {
+      const content = String(articleContent || "").trim();
+      if (!content) {
+        throw new Error("缺少可用于抽取语法的短文内容");
+      }
+      const learnerCtx = EL.Adaptive.buildLearnerContext();
+      const systemPrompt = [
+        "You extract 2 to 4 practical, high-value English grammar points that ACTUALLY appear in the provided passage for a Chinese learner.",
+        "Return ONLY valid JSON matching this schema:",
+        '{"points":[{"title":"简短中文语法点名(<=12字)","formula":"一眼看懂的结构公式","sourceSentence":"EXACT verbatim sentence copied from the passage","usageZh":"在当前句子里起什么作用(<=35字)","mistakeZh":"中国人常见错误例句(英文)","fixedZh":"对应地道正确句(英文)","template":"可直接套用的万能句型模板","cefr":"A1|A2|B1|B2|C1|C2"}]}',
+        "Rules:",
+        "- `sourceSentence` MUST be copied verbatim from the provided passage. NEVER invent or alter sentences.",
+        "- Focus on practical spoken/written patterns (tenses, prepositions, infinitives/gerunds, clauses, polite requests, linking structures) rather than obscure textbook terminology.",
+        "- Output 2 to 4 distinct points."
+      ].join("\n");
+
+      const userPrompt = [
+        learnerCtx,
+        articleTitle ? `Passage title: ${String(articleTitle).trim()}` : "",
+        "Passage:",
+        content.slice(0, 2400)
+      ].filter(Boolean).join("\n");
+
+      const res = await chatJSON({ systemPrompt, userPrompt, temperature: 0.25, maxTokens: 1300 });
+      if (!res || !Array.isArray(res.points) || !res.points.length) {
+        throw new Error("模型未返回有效的语法点列表");
+      }
+
+      const normQuote = (s) =>
+        String(s || "")
+          .replace(/[“”]/g, '"')
+          .replace(/[‘’]/g, "'")
+          .replace(/\s+/g, " ")
+          .replace(/[.,;:!?'"()[\]]+/g, "")
+          .trim()
+          .toLowerCase();
+      const normBody = normQuote(content);
+      const validCefr = new Set(["A1", "A2", "B1", "B2", "C1", "C2"]);
+      const seen = new Set();
+      const points = [];
+      let droppedCount = 0;
+
+      for (let i = 0; i < res.points.length && points.length < 4; i += 1) {
+        const p = res.points[i];
+        const title = p && typeof p.title === "string" ? p.title.trim() : "";
+        const sourceSentence = p && typeof p.sourceSentence === "string" ? p.sourceSentence.trim() : "";
+        const formula = p && typeof p.formula === "string" ? p.formula.trim() : "";
+        if (!title || !sourceSentence || !normQuote(sourceSentence)) {
+          droppedCount += 1;
+          continue;
+        }
+        if (!normBody.includes(normQuote(sourceSentence))) {
+          droppedCount += 1;
+          continue;
+        }
+        const slug = title.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]+/g, "_").slice(0, 28);
+        if (seen.has(slug)) continue;
+        seen.add(slug);
+        const rawCefr = typeof p.cefr === "string" ? p.cefr.trim().toUpperCase() : "";
+        points.push({
+          id: "artg_" + slug + "_" + (points.length + 1),
+          title,
+          formula: formula || title,
+          sourceSentence,
+          usageZh: typeof p.usageZh === "string" ? p.usageZh.trim() : "",
+          mistakeZh: typeof p.mistakeZh === "string" ? p.mistakeZh.trim() : "",
+          fixedZh: typeof p.fixedZh === "string" ? p.fixedZh.trim() : "",
+          template: typeof p.template === "string" ? p.template.trim() : "",
+          cefr: validCefr.has(rawCefr) ? rawCefr : ""
+        });
+      }
+
+      if (!points.length) {
+        throw new Error("抽取的语法原句未能与短文原文匹配，请重试");
+      }
+      return { points, droppedCount };
+    },
+
+    async generateGrammarLesson({ title, formula, sourceSentence, category }) {
+      const cleanTitle = String(title || "").trim();
+      if (!cleanTitle) throw new Error("缺少语法点标题");
+      const learnerCtx = EL.Adaptive.buildLearnerContext();
+      const systemPrompt = [
+        "You write ultra-practical, zero-fluff English grammar micro-lessons for a Chinese learner.",
+        "Return ONLY valid JSON matching this schema:",
+        '{"title":"语法点名称","formula":"一眼看懂的结构公式","coreRuleZh":"一句话抓本质(<=50字)","breakdown":[{"piece":"关键结构片段","note":"简洁说明"}],"chinglish":[{"wrong":"中式错误句","right":"地道正确句","why":"直白说明错因"}],"templates":[{"pattern":"万能句型模板","example":"Natural everyday sentence.","exampleZh":"自然中文翻译"}]}',
+        "Rules: 2-3 items in breakdown, 2 items in chinglish, 2-3 items in templates. No textbook jargon or filler."
+      ].join("\n");
+
+      const userPrompt = [
+        learnerCtx,
+        `Grammar point: ${cleanTitle}`,
+        formula ? `Formula hint: ${String(formula).trim()}` : "",
+        category ? `Category: ${String(category).trim()}` : "",
+        sourceSentence ? `Real sentence from learner's article: "${String(sourceSentence).trim()}"` : ""
+      ].filter(Boolean).join("\n");
+
+      const res = await chatJSON({ systemPrompt, userPrompt, temperature: 0.35, maxTokens: 1100 });
+      if (!res || typeof res.coreRuleZh !== "string" || !res.coreRuleZh.trim()) {
+        throw new Error("语法讲义缺少有效的 coreRuleZh 字段");
+      }
+      return {
+        title: typeof res.title === "string" && res.title.trim() ? res.title.trim() : cleanTitle,
+        formula: typeof res.formula === "string" && res.formula.trim() ? res.formula.trim() : String(formula || ""),
+        coreRuleZh: res.coreRuleZh.trim(),
+        breakdown: Array.isArray(res.breakdown)
+          ? res.breakdown.filter((x) => x && typeof x.piece === "string" && typeof x.note === "string").slice(0, 4)
+          : [],
+        chinglish: Array.isArray(res.chinglish)
+          ? res.chinglish.filter((x) => x && typeof x.wrong === "string" && typeof x.right === "string").slice(0, 3)
+          : [],
+        templates: Array.isArray(res.templates)
+          ? res.templates.filter((x) => x && typeof x.pattern === "string" && typeof x.example === "string").slice(0, 3)
+          : []
+      };
+    },
+
+    async generateGrammarQuiz({ title, formula, sourceSentence }) {
+      const cleanTitle = String(title || "").trim();
+      if (!cleanTitle) throw new Error("缺少语法点标题");
+      const learnerCtx = EL.Adaptive.buildLearnerContext();
+      const systemPrompt = [
+        "You create 3 practical multiple-choice micro-quiz questions testing one English grammar point in everyday contexts.",
+        "Return ONLY valid JSON matching this schema:",
+        '{"questions":[{"prompt":"Natural sentence with _____ blank (or pick the natural sentence).","options":["optA","optB","optC","optD"],"answer":"exact option string","explanationZh":"一句话直白解析"}]}',
+        "Rules: every `answer` MUST exactly match one string inside `options`; 4 distinct plausible options per question."
+      ].join("\n");
+
+      const userPrompt = [
+        learnerCtx,
+        `Grammar point: ${cleanTitle}`,
+        formula ? `Formula: ${String(formula).trim()}` : "",
+        sourceSentence ? `Reference context: "${String(sourceSentence).trim()}"` : ""
+      ].filter(Boolean).join("\n");
+
+      const res = await chatJSON({ systemPrompt, userPrompt, temperature: 0.55, maxTokens: 950 });
+      if (!res || !Array.isArray(res.questions) || !res.questions.length) {
+        throw new Error("语法测验未返回有效的 questions 列表");
+      }
+      const isText = (v) => typeof v === "string" && v.trim().length > 0;
+      const valid = res.questions
+        .filter(
+          (q) =>
+            q &&
+            isText(q.prompt) &&
+            Array.isArray(q.options) &&
+            q.options.length >= 2 &&
+            q.options.every(isText) &&
+            isText(q.answer) &&
+            q.options.some((o) => o.trim().toLowerCase() === q.answer.trim().toLowerCase())
+        )
+        .slice(0, 3)
+        .map((q) => ({
+          prompt: q.prompt.trim(),
+          options: q.options.map((o) => o.trim()),
+          answer: q.answer.trim(),
+          explanationZh: typeof q.explanationZh === "string" ? q.explanationZh.trim() : ""
+        }));
+      if (!valid.length) {
+        throw new Error("语法测验题目格式不完整（缺少选项或匹配答案）");
+      }
+      return { questions: valid };
+    },
+
     async generateScenario({ targetWords, mode }) {
       const learnerCtx = EL.Adaptive.buildLearnerContext();
       const wordsStr = (targetWords || []).join(", ");
@@ -897,7 +1061,7 @@
       return res;
     },
 
-    async evaluateSentence({ userInput, targetWords, scenario, mode }) {
+    async evaluateSentence({ userInput, targetWords, scenario, mode, targetGrammar }) {
       const learnerCtx = EL.Adaptive.buildLearnerContext();
       const wordsStr = (targetWords || []).join(", ");
 
@@ -937,8 +1101,11 @@
         `Practice Mode: ${mode === "dialogue" ? "情景对话回复" : "自由场景造句"}`,
         `Scenario: ${scenario.title || ""} - ${scenario.promptZh || ""} ${scenario.partnerLine ? `(Partner said: "${scenario.partnerLine}")` : ""}`,
         `Target words: ${wordsStr || "(free expression)"}`,
+        targetGrammar && targetGrammar.title
+          ? `Target grammar pattern to check: ${String(targetGrammar.title).trim()}${targetGrammar.formula ? ` (${String(targetGrammar.formula).trim()})` : ""}`
+          : "",
         `Learner's sentence: "${userInput}"`
-      ].join("\n");
+      ].filter(Boolean).join("\n");
 
       const res = await chatJSON({ systemPrompt, userPrompt, temperature: 0.4, maxTokens: 1100 });
       if (!res || !res.tiers || typeof res.tiers !== "object" || Array.isArray(res.tiers)) {

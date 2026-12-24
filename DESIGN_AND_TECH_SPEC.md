@@ -1,6 +1,6 @@
 # WordNote · 设计方案与技术规范（Single Source of Truth）
 
-> **规范版本**：`v1.3.5`（对应 `schemaVersion: 1`，修复短文 iOS 选词与标点孤行，新增全文点词查义、语境 AI 查词 `lookupTermInContext` 与短语双通道查询）  
+> **规范版本**：`v1.4.0`（对应 `schemaVersion: 1`，Phase 2 实用语法模块落地：短文抽语法 + 原句硬校验 + `EL.Grammar` 独立页 + 词与语法双目标造句 + `grammarProgress` 向后兼容同步）  
 > **生效日期**：2026-12-19  
 > **配套文件**：[AGENTS.md](./AGENTS.md)（常驻规则与双窗口协作规范） · [HANDOFF.md](./HANDOFF.md)（阶段状态、基线与交接尾注） · [CHANGELOG.md](./CHANGELOG.md)（版本更新记录）
 
@@ -33,7 +33,7 @@
 | :--- | :--- | :--- | :--- |
 | **Phase 1 (MVP)** | **已完成并冻结基线（v1.0.3）** | 响应式跨端外壳、IndexedDB/localStorage 存储与 JSON 备份、动态难度引擎与双层易错记忆、UK/US 双引擎发音、OpenAI 兼容客户端、**单词模块全功能**（学新词/复习/听写/今日短文/词库）、**造句实战核心版**（联动今日词）、文案去 AI 化与极简 SVG 图标、设置页「关于」卡片 | 不含语法模块、云端自动同步与 Service Worker 离线脚本缓存 |
 | **Phase 1.5（云同步专项 · v1.1.0）** | **已完成并验收基线** | **坚果云 WebDAV 跨端同步**（经 Cloudflare Worker 免费代理转发，解决浏览器 CORS）、统一 `mergeStates(local, remote)`（同时修复手动 JSON 合并漏同步成绩与接口设置的问题）、30 天软删除 `tombstones`、打开自动拉取 + 改动防抖推送 + 手动立即同步 | 全量同步包含 `apiKey`（存于用户私有坚果云文件）；`workerUrl` 与 `syncToken` 仅存本机浏览器 |
-| **Phase 2** | **待启动** | **实用语法模块**（`js/modules/grammar.js` -> `EL.Grammar`：20+ 高频实用语法地图 + AI 场景讲义/中式对比/模板/微测验 + 一键带入造句）、词+语法双目标造句、网页 `SpeechRecognition` 语音输入、短文阅读理解题 | 新增 `grammarProgress` 必须向后兼容 `schemaVersion: 1`；不得修改既有 Phase 1 单词/造句公开签名 |
+| **Phase 2 (`v1.4.0`)** | **已完成并验收基线** | **实用语法模块**（`js/modules/grammar.js` -> `EL.Grammar`：文中抽真实语法 + 原句存在性硬校验 + 18 个高频实用语法地图 + AI 讲义/中式对比/句型模板/微测验 + 一键带入造句）、词+语法双目标造句、启用 `grammarScore` 与 `grammarProgress` 云同步 | `SpeechRecognition` 语音输入与短文阅读理解题顺延至 `v1.4.1` |
 | **Phase 3** | **规划中** | Service Worker 离线复习/听写缓存、能力成长可视化看板 | 复用 `SyncAdapter` 与条目 `updatedAt` 合并机制 |
 
 ---
@@ -158,6 +158,20 @@ d:\App\english study\
     },
     "memoryNotes": ["最多保留8条简短备忘，每条<=120字符"]
   },
+  "grammarProgress": {
+    "<grammarId>": {
+      "id": "core_present_perfect",
+      "title": "现在完成时 vs 一般过去时",
+      "formula": "have/has + done vs did",
+      "source": "map",
+      "status": "learning",
+      "reps": 0,
+      "correct": 0,
+      "wrong": 0,
+      "lastPracticedAt": 0,
+      "updatedAt": 1700000000000
+    }
+  },
   "words": {
     "<lowercase_key>": {
       "key": "lowercase_key",
@@ -217,7 +231,8 @@ d:\App\english study\
     "articles": { "<articleId>": 1700000000000 },
     "sentenceLogs": { "<logId>": 1700000000000 },
     "weakTags": { "<tagKey>": 1700000000000 },
-    "memoryNotes": { "<exactNoteText>": 1700000000000 }
+    "memoryNotes": { "<exactNoteText>": 1700000000000 },
+    "grammarProgress": { "<grammarId>": 1700000000000 }
   }
 }
 ```
@@ -232,6 +247,7 @@ d:\App\english study\
 - **v1.3.2 向后兼容说明**：新生成的短文默认仅驻留当前会话内存，用户主动点击「收藏」才调用 `EL.Store.addArticle()` 写入 `Schema v1` 的 `articles` 集合并参与云同步；取消收藏或「清空全部」逐篇调用 `EL.Store.deleteArticle()` 以保留 `tombstones` 防云端复活。存量已保存短文自动归入「已收藏短文」。
 - **v1.3.4 向后兼容说明**：采集确认页新增的拼写/释义核对元数据（`rawWord`、`certainty`、`locationHint`、`auditStatus`、`suggestedWord`、`suggestedMeaning`、`issueNote`、`unreadable`、`totalVisible`）均为页面内存态临时字段，**零 `Schema v1` 变更**，原图仍仅驻留内存并在确认后释放。
 - **v1.3.5 向后兼容说明**：短文全文查词缓存（`lookupCache`）、分词表与划词选中短语仅驻留页面内存，**零 `Schema v1` 变更**；用户点击「加入词库」时复用 `source: "manual"`、`topic: "短文查词"` 写入 `words`。
+- **v1.4.0 向后兼容说明**：`Schema v1` 新增 `grammarProgress`（默认 `{}`）与 `tombstones.grammarProgress`（默认 `{}`），通过 `normalizeState()` 对旧备份无损初始化，并按条目 `updatedAt` + `tombstones` 纳入 `mergeStates` 云同步；`articles[].grammarPoints` 缓存已抽取语法点（已收藏短文持久化同步，未收藏短文仅驻留内存）。
 - Phase 2 新增字段（如 `grammarProgress`）必须通过 `normalizeState()` 向后兼容缺省初始化，不得修改或删除以上任何既有键名。
 
 ### 4.3 模块公开 API 签名契约
@@ -240,11 +256,12 @@ d:\App\english study\
 | :--- | :--- |
 | **全局工具** | `EL.escapeHtml(str)` · `EL.todayStr(d)` |
 | **`EL.Store`** | `init()` · `getState()` · `save()` · `updateSettings(partial)` · `upsertWord(wordObj, opts)` · `getWord(key)` · `deleteWord(key)` · `getAllWords()` · `getTodayWords()` · `getDueWords()` · `getWeakWords(limit)` · `addArticle(article)` · `deleteArticle(id)` · `addSentenceLog(log)` · `recordStudyActivity(shouldSave)` · `exportJSON(includeApiKey)` · `importJSON(rawStr, mode)` · `clearAll()` · `loadSampleData()` · `SyncAdapter: { provider, isConfigured(), push(payload), pull(), syncNow(opts), schedulePush(), testConnection(overrideSync), getStatus() }` *(v1.1.0 提案扩展 `SyncAdapter` 内部方法，`EL.Store` 顶层方法名零变更)* |
-| **`EL.Adaptive`** | `scoreToCEFR(score)` · `cefrToSeedScore(level)` · `recordVocabResult(wordKey, outcome, opts)` · `recordSentenceResult(feedback, targetWords)` · `addWeakTag(key, label, example, skipSave)` · `removeWeakTag(key)` · `addMemoryNote(note, skipSave)` · `removeMemoryNote(index)` · `getTopWeakTags(limit)` · `computeSpellingDiff(typed, expected)` · `buildLearnerContext(opts)` |
+| **`EL.Adaptive`** | `scoreToCEFR(score)` · `cefrToSeedScore(level)` · `recordVocabResult(wordKey, outcome, opts)` · `recordSentenceResult(feedback, targetWords)` · `recordGrammarResult(grammarId, isCorrect, meta)` · `addWeakTag(key, label, example, skipSave)` · `removeWeakTag(key)` · `addMemoryNote(note, skipSave)` · `removeMemoryNote(index)` · `getTopWeakTags(limit)` · `computeSpellingDiff(typed, expected)` · `buildLearnerContext(opts)` |
 | **`EL.Speech`** | `stop()` · `isSpeaking()` · `speakWord(word, accentOverride, onEnd)` · `speakText(text, accentOverride, onEnd)` · `getVoiceDiagnostics()` |
-| **`EL.LLM`** | `API_PRESETS` · `VISION_PRESETS` · `resolveEndpoint(baseUrl)` · `extractJSON(rawText)` · `chatJSON({ systemPrompt, userPrompt, temperature, maxTokens, overrideConfig })` · `testConnection(overrideConfig)` · `generateWords({ topic, count, extraExcludeWords })` · `extractWordsFromImage({ imageDataUrl, scanMode, existingWords })` · `auditWords({ words })` · `enrichWords({ words })` · `lookupTermInContext({ term, contextSentence })` · `planArticleGroups({ words })` · `generateContextQuiz({ wordObj })` · `generateArticle({ targetWords, style, partIndex, partTotal, avoidTopicHint, themeZh })` · `generateScenario({ targetWords, mode })` · `evaluateSentence({ userInput, targetWords, scenario, mode })` |
+| **`EL.LLM`** | `API_PRESETS` · `VISION_PRESETS` · `resolveEndpoint(baseUrl)` · `extractJSON(rawText)` · `chatJSON({ systemPrompt, userPrompt, temperature, maxTokens, overrideConfig })` · `testConnection(overrideConfig)` · `generateWords({ topic, count, extraExcludeWords })` · `extractWordsFromImage({ imageDataUrl, scanMode, existingWords })` · `auditWords({ words })` · `enrichWords({ words })` · `lookupTermInContext({ term, contextSentence })` · `extractGrammarFromArticle({ articleTitle, articleContent })` · `generateGrammarLesson({ title, formula, sourceSentence, category })` · `generateGrammarQuiz({ title, formula, sourceSentence })` · `planArticleGroups({ words })` · `generateContextQuiz({ wordObj })` · `generateArticle({ targetWords, style, partIndex, partTotal, avoidTopicHint, themeZh })` · `generateScenario({ targetWords, mode })` · `evaluateSentence({ userInput, targetWords, scenario, mode, targetGrammar })` |
 | **`EL.Vocab`** | `render(container, initialSubTab)` · `openSubTab(tab)` · `onLeave()` |
-| **`EL.Sentence`** | `render(container)` · `launchWithWords(wordKeys)` |
+| **`EL.Grammar`** | `render(container)` · `openFromArticle(articleObj, opts)` · `getGrammarList()` |
+| **`EL.Sentence`** | `render(container)` · `launchWithWords(wordKeys)` · `launchWithGrammar(grammarPoint, wordKeys)` |
 | **`EL.App`** | `navigate(view)` · `updateChrome()` · `toast(message, type)` · `openModal(html)` · `closeModal()` |
 
 **CEFR 分段映射契约 (`EL.Adaptive.scoreToCEFR`)**：
@@ -303,6 +320,9 @@ d:\App\english study\
 8. `enrichWords` -> `{ words: [{ word, ukIpa, usIpa, pos, meaning, collocations, example, exampleZh, tip, cefr }] }`
 9. `planArticleGroups` -> `{ groups: [{ themeZh, words }], uncoveredAttached }` *(v1.3.1: 1–3 组，所有返回词须映射回输入集合；接口失败显式报错，严禁静默降级)*
 10. `lookupTermInContext` -> `{ word, ukIpa, usIpa, pos, meaning, contextMeaning, collocations, example, exampleZh, tip, cefr }` *(v1.3.5: 结合 `contextSentence` 解释任意单词或短语，必填非空 `meaning`；失败显式报错，严禁静默伪造空释义)*
+11. `extractGrammarFromArticle` -> `{ points: [{ id, title, formula, sourceSentence, usageZh, mistakeZh, fixedZh, template, cefr }], droppedCount }` *(v1.4.0: 强制校验每条 `sourceSentence` 真实存在于 `articleContent` 中，幻觉句剔除并计入 `droppedCount`；全部未通过时显式抛错)*
+12. `generateGrammarLesson` -> `{ title, formula, coreRuleZh, breakdown: [{ piece, note }], chinglish: [{ wrong, right, why }], templates: [{ pattern, example, exampleZh }] }` *(v1.4.0: 实用讲义)*
+13. `generateGrammarQuiz` -> `{ questions: [{ prompt, options, answer, explanationZh }] }` *(v1.4.0: 1–3 道选择微测验，缺字段显式抛错)*
 
 **错误分类契约**：
 - 缺非本地 API Key 抛出带 `err.code = "CONFIG_MISSING"` 的错误；
@@ -314,7 +334,7 @@ d:\App\english study\
 
 - **核心容器 ID**：`#sidebar`, `#topbar`, `#topbar-title`, `#main-content`, `#view-root`, `#bottom-nav`, `#modal-root`, `#toast-root`
 - **状态同步元素 ID**：`#sb-vocab-cefr`, `#sb-output-cefr`, `#sb-accent-btn`, `#sb-accent-label`, `#sb-theme-btn`, `#tb-accent-btn`, `#tb-accent-label`, `#tb-theme-btn`
-- **路由视图枚举 (`[data-nav]`)**：`"dashboard" | "vocab" | "sentence" | "settings"`（Phase 2 引入 `"grammar"` 时须同步更新本节与双端导航）
+- **路由视图枚举 (`[data-nav]`)**：`"dashboard" | "vocab" | "grammar" | "sentence" | "settings"`
 - **单词子页枚举 (`[data-subtab]`)**：`"learn" | "review" | "dictation" | "article" | "wordbook"`
 - **关键交互样式类**：`.diff-ok`, `.diff-del`, `.diff-ins`, `.target-word-hl`, `.modal-card`（`EL.App.openModal` 必须带 `role="dialog" aria-modal="true"`），主题属性 `[data-theme="light" | "dark"]`。
 
@@ -394,4 +414,5 @@ d:\App\english study\
 | `v1.3.2` | 2026-12-22 | Gemini 4 Helium | 短文默认不保存，改为显式「收藏」持久化：新生成短文（分批与单篇）仅驻留内存，短文卡片新增「收藏 / 已收藏」按钮；原列表更名为「已收藏短文」并新增「清空全部」（走 `deleteArticle` 写入 `tombstones` 防云端复活）；零 Schema 变更 | `DESIGN_AND_TECH_SPEC.md`、`index.html`、`js/modules/vocab.js`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md` | 已实现并验收（`c961865`） |
 | `v1.3.3` | 2026-12-22 | Gemini 4 Helium | 词库紧凑列表行与每页 30 词分页优化（纯展示与分页，零 Schema 与公开契约变更） | `index.html`、`css/style.css`、`js/modules/vocab.js`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md` | 已实现并验收（`81d7a39`） |
 | `v1.3.4` | 2026-12-22 | Gemini 4 Helium | 识词/贴词纠错与防漏词：升级 `extractWordsFromImage` 逐行原文抄录、`totalVisible` 与 `unreadable` 模糊占位；新增 `EL.LLM.auditWords` 主文本模型拼写与词义核对（高亮建议、采纳/忽略、一键采纳、失败显式报错）；提高压缩清晰度至 `1920px`、支持原图点击放大对照弹窗与补拍追加；零 Schema v1 变更 | `DESIGN_AND_TECH_SPEC.md`、`index.html`、`js/llm.js`、`js/modules/vocab.js`、`css/style.css`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md` | 已实现并验收（`cb8112d`） |
-| `v1.3.5` | 2026-12-22 | Gemini 4 Helium | 短文选词修复、全文点词查义与短语双通道查询：短文高亮由 `<button>` 改为纯可选中内联 `<span>` 并绑定词尾标点防孤行；新增 `EL.LLM.lookupTermInContext` 语境查词与内存缓存；支持任意单词点查（词库秒开 / AI 补全 / 突出本句义 / 加入词库 / 去造句）及短语查询（原生划词底部条 + 弹窗内左右扩词）；零 Schema v1 变更 | `DESIGN_AND_TECH_SPEC.md`、`index.html`、`js/llm.js`、`js/modules/vocab.js`、`css/style.css`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md` | 用户已批准方案执行中 |
+| `v1.3.5` | 2026-12-22 | Gemini 4 Helium | 短文选词修复、全文点词查义与短语双通道查询：短文高亮由 `<button>` 改为纯可选中内联 `<span>` 并绑定词尾标点防孤行；新增 `EL.LLM.lookupTermInContext` 语境查词与内存缓存；支持任意单词点查（词库秒开 / AI 补全 / 突出本句义 / 加入词库 / 去造句）及短语查询（原生划词底部条 + 弹窗内左右扩词）；零 Schema v1 变更 | `DESIGN_AND_TECH_SPEC.md`、`index.html`、`js/llm.js`、`js/modules/vocab.js`、`css/style.css`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md` | 已实现并验收（`009456e`） |
+| `v1.4.0` | 2026-12-24 | Gemini 4 Helium | Phase 2 实用语法模块落地：新增 `EL.Grammar`（`js/modules/grammar.js`）与底栏/侧栏 5 项导航；短文卡片手动触发「抽取语法」（`sourceSentence` 原文存在性硬校验防幻觉、缓存至 `article.grammarPoints`）；内置 18 项常用语法地图、AI 讲义/中式对比/句型模板/3 题微测验；启用 `grammarScore` 与 `grammarProgress`（向后兼容 `Schema v1` + 云同步 LWW/tombstones）；造句模块支持词+语法双目标练习 | `DESIGN_AND_TECH_SPEC.md`、`index.html`、`css/style.css`、`js/store.js`、`js/adaptive.js`、`js/llm.js`、`js/modules/vocab.js`、`js/modules/grammar.js`、`js/modules/sentence.js`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md` | 用户已批准方案执行中 |
