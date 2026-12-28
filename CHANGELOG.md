@@ -9,7 +9,8 @@
 
 | 版本 | 日期 | Git 标签 | 关联提交 | Schema | 核心主题 |
 | :--- | :--- | :--- | :--- | :---: | :--- |
-| **v1.4.1** | 2026-12-24 | `v1.4.1` | 本次提交 | `v1` | 修复 `v1.4.0` 审计阻断项 1–7 与非阻断项 1–5（异步切页守卫、并发切文、清库残留、原句词边界校验、防原型污染、卡片对齐与文档同步） |
+| **v1.4.2** | 2026-12-28 | `v1.4.2` | 本次提交 | `v1` | 教师实测 Batch 1 高收益速修（9 项 `FB-01/02/04/05/06/08/12/13/17`：课本贴词格式解析、确认页词性/试听、词库详情与编辑、不规则/短语动词高亮、听写静音/回炉/结算、直接入库去闪卡/听写、侧栏语法等级、短语发音与手机搜索框优化） |
+| **v1.4.1** | 2026-12-24 | `v1.4.1` | `b134e8e` | `v1` | 修复 `v1.4.0` 审计阻断项 1–7 与非阻断项 1–5（异步切页守卫、并发切文、清库残留、原句词边界校验、防原型污染、卡片对齐与文档同步） |
 | **v1.4.0** | 2026-12-24 | `v1.4.0` | `a00b91b` | `v1` | Phase 2 实用语法模块（`EL.Grammar`、文中抽真句+原句硬校验、18 项常用语法地图、讲义/中式对比/3 题微测验、双目标造句、5 项底栏与 `grammarProgress` 同步） |
 | **v1.3.5** | 2026-12-22 | `v1.3.5` | `009456e` | `v1` | 修复短文 iOS 选词与标点孤行（纯内联可选中 `span` + 标点不换行），支持全文任意词点查与短语双通道查询（`lookupTermInContext`） |
 | **v1.3.4** | 2026-12-22 | `v1.3.4` | `cb8112d` | `v1` | 识词/贴词双阶段纠错（`auditWords`）与防漏词（原文抄录、`totalVisible`、模糊占位、1920px 压缩、点图放大与补拍追加） |
@@ -28,10 +29,10 @@
 **常用版本比对与回滚命令**：
 ```powershell
 # 查看各里程碑差异摘要
-git diff baseline-phase1-audit-fix1..v1.4.1 --stat
+git diff baseline-phase1-audit-fix1..v1.4.2 --stat
 
 # 切换到指定历史基线查看或回滚
-git checkout v1.4.1
+git checkout v1.4.2
 ```
 
 ---
@@ -40,6 +41,27 @@ git checkout v1.4.1
 
 - **Phase 2**：实用语法模块（`EL.Grammar`）、词+语法双目标造句联动、网页原生 `SpeechRecognition` 语音输入、短文阅读理解题。
 - **Phase 3**：基于 GitHub Gist 的免费跨端云同步（替换 `EL.Store.SyncAdapter` 占位）、Service Worker 离线缓存完善、成长趋势可视化。
+
+---
+
+## [v1.4.2] - 2026-12-28 · `v1.4.2`
+
+> **定位**：落地英语教师一线实测报告 **Batch 1（9 项高收益速修：`FB-01/02/04/05/06/08/12/13/17`）**；`Schema v1` 与全部 `EL.*` 公开导出签名零变更，仅在 `DESIGN_AND_TECH_SPEC.md` §4.5 新增 `#sb-grammar-cefr`。
+
+### 修复与新增
+- **FB-01 · 课本/笔记贴词解析升级**（`js/modules/vocab.js`）：`parsePastedWordText` 自动剥离行首序号与项目符号（`1.`/`1、`/`(1)`/`①`/`-`/`•` 等），解析可选音标（`/.../`、`[...]`）、单一及复合词性（`v.`/`n.`/`adj.`/`phr.`/`v.&n.` 等），完整保留中文逗号、分号、括号与省略号，不再把 2–6 词短语（如 `get on well with`）按空格拆碎。
+- **FB-02 · 确认词单增词性/试听，词库支持详情与编辑**（`js/modules/vocab.js`、`css/style.css`）：确认页每行新增紧凑词性输入框与实时发音试听按钮；词库点击行主体或「编辑」弹出 `role="dialog"` 完整词卡（含答题统计），支持编辑 `word`、`pos`、`meaning`、`cefr`、`status`、`collocations`、`example`、`exampleZh`、`tip`，改拼写时自动迁移记录、删除旧键并写 `tombstones`。
+- **FB-04 · 不规则动词与短语动词短文高亮/覆盖检测**（`js/modules/vocab.js`）：`buildInflectionBranches` 内置约 160 个高频不规则动词/名词/比较级变形，支持多词短语首词变形（`take pride in → took pride in`、`be used to → was used to`）、可分动词短语插代词（`give up → gave it up`）与名词短语复数（`gold medal → gold medals`）。
+- **FB-05 · 消除听写前导点与词卡假 `B1`**（`js/modules/vocab.js`）：`pos` 为空时不渲染前导 `·`；`renderWordCard` 仅在 `cefr` / `pos` 非空时显示对应徽章与标签。
+- **FB-06 · 听写教学体验升级**（`js/modules/vocab.js`、`css/style.css`）：新增「听音拼写 / 看义默写（静音）」模式切换；多词短语提示 `短语 · 共 N 词`；拼错后自动加入本轮末尾回炉并提供「立即再拼一遍」，结果词卡隐藏「已认识（跳过）」仅留「去造句」；整组完成展示听写结算卡（词数、首次正确率、错词清单与「再听错词」）；进入听音模式自动播报第 1 词。
+- **FB-08 · 确认词单轻量分流**（`js/modules/vocab.js`）：在「确认并由 AI 分篇成文」下方新增「直接入库并去闪卡」与「直接入库并去听写」，无 API Key 时干净跳过 AI 请求直接进入练习，有 Key 时静默后台补全词卡详情。
+- **FB-12 · 桌面左侧边栏补「语法」等级**（`DESIGN_AND_TECH_SPEC.md`、`index.html`、`js/app.js`）：新增 `#sb-grammar-cefr` 并在 `updateChrome()` 同步更新。
+- **FB-13 · 短语发音策略优化**（`js/speech.js`）：2 词及以上短语直走 TTS 避免有道单字接口卡顿，单字超时阈值由 `2500ms` 降至 `1500ms`。
+- **FB-17 · 移动端词库搜索占位符精简**（`js/modules/vocab.js`）：`#wb-search` 占位符改为 `搜索单词或释义`，`390px` 屏幕零截断。
+- **版本与缓存对齐**：`APP_VERSION = "v1.4.2"`、`index.html` 全量资源升至 `?v=1.4.2`。
+
+### 涉及文件
+- `DESIGN_AND_TECH_SPEC.md`、`index.html`、`css/style.css`、`js/speech.js`、`js/modules/vocab.js`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md`
 
 ---
 

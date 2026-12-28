@@ -7,17 +7,16 @@
 
 ## 一、当前总览
 
-- **当前所处阶段**：`v1.3.3 词库紧凑列表与分页优化完成` — **已通过 8 套自动化测试与双视口浏览器验收（待监督/审计窗口复审）**
-- **下一阶段目标**：`v1.4.0 / Phase 2` — 从生成的短文抽取实用语法（`EL.Grammar`、强校验引用文章原句、`article.grammarPoints` 缓存、底栏扩展为 5 项、目标词+语法双目标造句）
+- **当前所处阶段**：`v1.4.2 教师实测 Batch 1 高收益速修完成` — **已通过全量 12 套自动化测试与三视口真实浏览器复测**
+- **下一阶段目标**：`v1.5.0`（教师实测 Batch 2：`FB-03/07/09/10/11/14/15/16` — 初中学段模式与教学闭环升级；用户已预确认 `settings.learnerStage` 默认 `"adult"` 并在设置页顶部醒目提供学段切换）
 - **版本与回滚基线**：
   - 远端仓库：`https://github.com/rnr404272282-boop/wordnote.git` · 外网 Pages：`https://rnr404272282-boop.github.io/wordnote/`（每次更新提交打标后须执行 `git push origin main --tags`，见 `AGENTS.md` 规则 8）。
-  - 分支 `main`，最新提交包含 `81d7a39`（`v1.3.3` 词库紧凑行与分页）及交接留档提交。
-  - 最新可回滚基线标签：`v1.3.3`（历史里程碑：`baseline-phase1-audit-fix1`、`baseline-phase1-polish`、`baseline-phase1-copy`、`v1.0.3`、`v1.1.0`、`v1.2.0`、`v1.2.1`、`v1.3.0`、`v1.3.1`、`v1.3.2`）。
+  - 分支 `main`，最新可回滚基线标签：`v1.4.2`（历史里程碑：`baseline-phase1-audit-fix1`、`baseline-phase1-polish`、`baseline-phase1-copy`、`v1.0.3`、`v1.1.0`、`v1.2.0`、`v1.2.1`、`v1.3.0`、`v1.3.1`、`v1.3.2`、`v1.3.3`、`v1.3.4`、`v1.3.5`、`v1.4.0`、`v1.4.1`）。
   - 随时可执行以下命令回滚或比对差异：
     ```powershell
     git log --oneline -n 20
-    git diff v1.3.2..v1.3.3 --stat
-    git checkout v1.3.3
+    git diff v1.4.1..v1.4.2 --stat
+    git checkout v1.4.2
     ```
 
 ---
@@ -704,6 +703,47 @@
   - `768×800`：3 张等级卡单列舒适堆叠（`w: 445`, `mt: "0px"`, `stackedCleanly: true`），`sw: 753 / iw: 768`；
   - `390×844`：`wrappedNav: 0`，`sw: 390 / iw: 390`；
   - 实测 `#btn-apply-cefr`（`B2`）将 `vocabScore / grammarScore / outputScore` 全校准为 `65`；浏览器端实测 **T1**（切到设置页不被覆盖）与 **T4**（`clearAll` 后清空 `SECRET_OLD_ARTICLE`）均通过。
+
+---
+
+## 二十二、阶段交接记录：v1.4.2 教师实测 Batch 1 高收益速修（2026-12-28 · 模型：Gemini 4 Helium）
+
+### [规则 3 · 范围锁定]
+- **本次允许修改的文件白名单（用户确认先做 Batch 1 共 9 项）**：
+  - `DESIGN_AND_TECH_SPEC.md`、`index.html`、`css/style.css`、`js/speech.js`、`js/modules/vocab.js`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md`
+- **实际修改文件（均在白名单内，零越界改动）**：
+  - `DESIGN_AND_TECH_SPEC.md`、`index.html`、`css/style.css`、`js/speech.js`、`js/modules/vocab.js`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md`
+- **未触碰文件**：`AGENTS.md`、`manifest.json`、`js/store.js`、`js/adaptive.js`、`js/llm.js`、`js/modules/grammar.js`、`js/modules/sentence.js`、`sync-worker/*`。`Schema v1` 与全部 `EL.*` 导出签名零变更。
+
+### [规则 5 · 交接状态与基线]
+- **可回滚基线**：分支 `main`，标签 `v1.4.2`（上一基线 `v1.4.1` / `b134e8e`）。
+- **已完成项（全部 9 项 Batch 1 条目）**：
+  1. **FB-01（`js/modules/vocab.js`）**：重构 `parsePastedWordText` 支持行首序号/项目符号剥离、可选音标（`/.../` / `[...]`）、单一与复合词性（`v.`/`n.`/`adj.`/`phr.`/`v.&n.` 等）、完整中文标点保留（`，；（）、……`），单行 2–6 词短语默认不按空格拆碎，并将 `pos` 与 `ipa` 写入 `scanItem`；
+  2. **FB-02（`js/modules/vocab.js`、`css/style.css`）**：确认词单每行新增词性输入与实时发音试听；词库行可点击打开 `role="dialog"` 详情与编辑弹窗（可改 `word/pos/meaning/cefr/status/collocations/example/exampleZh/tip`，改拼写时迁移记录、删旧键并写 `tombstones`）；
+  3. **FB-04（`js/modules/vocab.js`）**：自包含升级 `buildInflectionBranches` 内置 ~160 组高频不规则动词/名词/比较级变形，支持多词短语首词变形（`take pride in → took pride in`、`be used to → was used to`）、可分动词短语插代词（`give up → gave it up`）与名词短语复数（`gold medal → gold medals`）；
+  4. **FB-05（`js/modules/vocab.js`）**：修复听写 `pos` 为空露前导点 ` · `，修复 `renderWordCard` 对空 `cefr`/`pos` 假标 `B1` 与占位 `词`；
+  5. **FB-06（`js/modules/vocab.js`、`css/style.css`）**：听写新增「听音拼写 / 看义默写（静音）」切换、多词短语 `短语 · 共 N 词` 提示、拼错后自动末尾回炉 +「立即再拼一遍」+ 隐藏「已认识（跳过）」、整组听写结算卡（词数/首次正确率/错词清单/`再听错词`）及进入听音模式自动播第 1 词；
+  6. **FB-08（`js/modules/vocab.js`）**：确认页底部新增「直接入库并去闪卡」与「直接入库并去听写」分流，无 API Key 时零 LLM 请求、无红框报错直接开练，有 Key 时后台静默补全词卡；
+  7. **FB-12（`DESIGN_AND_TECH_SPEC.md`、`index.html`、`js/app.js`）**：先登记 §4.5 `#sb-grammar-cefr`，桌面侧栏补「语法」等级徽章并接入 `updateChrome()`；
+  8. **FB-13（`js/speech.js`）**：2 词及以上短语直走 TTS 消除有道单字接口等待，单字超时收紧至 `1500ms`；
+  9. **FB-17（`js/modules/vocab.js`）**：词库 `#wb-search` 占位符精简为 `搜索单词或释义`；同步升级 `APP_VERSION = "v1.4.2"` 与 `index.html` `?v=1.4.2`。
+- **未完成 / 下一批次（Batch 2 · `v1.5.0`）**：
+  - `FB-03`（`settings.learnerStage` 默认 `"adult"` + 初中校园造句场景/Prompt 适配）、`FB-07`、`FB-09`、`FB-10`、`FB-11`、`FB-14`、`FB-15`、`FB-16`；
+  - Batch 3 规划：`FB-18`（打印默写纸/错词本）、`FB-19`（语音输入与短文阅读理解题）。
+- **已知风险 / 阻断项**：无代码阻断项；真机手机端听写静音/听音切换手感待线上更新后实测体验。
+
+### [规则 7 · 验收留证]
+- **静态语法与表情扫描**：
+  - `node --check` 全部 8 个 JS 文件 → `NODE_CHECK_ALL_8_PASSED`（退出码 `0`）；
+  - 全量 8 个 JS 文件装饰 Emoji 扫描 → `ALL_8_JS_NO_EMOJI_OK`。
+- **自动化测试（12 套全通过，退出码 `0`）**：
+  - 新增 `verify_teacher_batch1.js` → `ALL_TEACHER_BATCH1_ASSERTIONS_PASSED`（覆盖全部 9 项：`FB-01` 样本 A + 音标 + 复合词性、`FB-02` 确认页词性/试听 + 词库详情/编辑/改键迁移与 tombstone、`FB-04` 不规则与短语动词高亮/覆盖、`FB-05` 无前导点与无假 `B1`、`FB-06` 静音/短语词数/回炉/结算/隐藏跳过/自动播音、`FB-08` 无 Key 直接进闪卡与听写零请求、`FB-12` `#sb-grammar-cefr` 同步、`FB-13` 短语直走 TTS、`FB-17` 占位符）；
+  - `verify_contracts.js`（已增加 `#sb-grammar-cefr` 跨文档校验）、`verify_unit.js`、`verify_blockers.js`、`verify_sync.js`、`verify_flashcard.js`、`verify_anti_inflation.js`、`verify_photo_vocab.js`、`verify_word_audit.js`、`verify_article_lookup.js`、`verify_grammar.js`、`verify_worker.mjs` 全部通过。
+- **三视口真实 Chrome CDP 验证（`1280×800` / `768×800` / `390×844`）**：
+  - `errorCount: 0`；设置页「关于」显示 `v1.4.2 · 2026-12-28`；桌面侧栏 `#sb-vocab-cefr` / `#sb-grammar-cefr` / `#sb-output-cefr` 均随校准同步为 `B1`；
+  - 实测粘贴样本 A 6 行解析出全部 6 词（含 `v.`/`n.` 与完整中文逗号括号及 4 词短语 `get on well with`）、直接入库去听写切换静音模式无前导点且显示 `短语 · 共 3 词`、拼错后隐藏「已认识（跳过）」、词库点行弹窗无假 `B1` 且编辑保存生效；
+  - 桌面 `1265/1280`、平板 `753/768`、手机 `390/390`（词库、听写、确认页）均零横向溢出，已截图人工复核。
+
 
 
 

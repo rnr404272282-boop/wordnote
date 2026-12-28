@@ -180,8 +180,8 @@
       const accent = accentOverride || settings.accent || "en-US";
       const rate = Number(settings.speechRate) || 1.0;
 
-      // Phrase with multiple spaces -> go directly to TTS for smoother cadence
-      if (clean.split(/\s+/).length > 3 || typeof Audio === "undefined") {
+      // Multi-word phrases (>= 2 words) go directly to TTS for smoother, non-stalling cadence
+      if (clean.split(/\s+/).length >= 2 || typeof Audio === "undefined") {
         speakTTSChunks(clean, accent, rate, sid, onEnd);
         return;
       }
@@ -212,11 +212,11 @@
         speakingFlag = true;
 
         timer = setTimeout(() => {
-          // If dictionary audio hasn't started playing within 2.5s, fall back seamlessly
+          // If dictionary audio hasn't started playing within 1.5s, fall back seamlessly
           if (!settled && audio.readyState < 2) {
             fallbackToTTS();
           }
-        }, 2500);
+        }, 1500);
 
         audio.onplaying = () => {
           if (timer) clearTimeout(timer);

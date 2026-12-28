@@ -21,8 +21,8 @@
     settings: "设置"
   };
 
-  const APP_VERSION = "v1.4.1";
-  const APP_RELEASE_DATE = "2026-12-24";
+  const APP_VERSION = "v1.4.2";
+  const APP_RELEASE_DATE = "2026-12-28";
 
   function formatSyncTime(ts) {
     if (!ts) return "尚未同步";
@@ -51,11 +51,14 @@
   function updateChrome() {
     const state = EL.Store.getState();
     const vocabCefr = EL.Adaptive.scoreToCEFR(state.profile.vocabScore);
+    const gramCefr = EL.Adaptive.scoreToCEFR(state.profile.grammarScore);
     const outCefr = EL.Adaptive.scoreToCEFR(state.profile.outputScore);
 
     const sbVocab = document.getElementById("sb-vocab-cefr");
+    const sbGram = document.getElementById("sb-grammar-cefr");
     const sbOut = document.getElementById("sb-output-cefr");
     if (sbVocab) sbVocab.textContent = vocabCefr.level;
+    if (sbGram) sbGram.textContent = gramCefr.level;
     if (sbOut) sbOut.textContent = outCefr.level;
 
     const isUK = state.settings.accent === "en-GB";

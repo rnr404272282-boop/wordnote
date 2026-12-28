@@ -1815,8 +1815,37 @@ button:focus-visible,
 
 .scan-confirm-footer {
   display: flex;
-  justify-content: center;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
   margin-top: 14px;
+}
+
+.scan-confirm-alt-row {
+  justify-content: center;
+  flex-wrap: wrap;
+}
+
+.scan-pos-input {
+  flex: 0 0 68px;
+  width: 68px;
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 6px;
+  font-size: 12px;
+  text-align: center;
+}
+
+.scan-speak-btn {
+  flex-shrink: 0;
+  min-height: 34px;
+  padding: 0 8px;
+}
+
+.scan-ipa-tag {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
 }
 
 .batch-article-card {
@@ -1849,11 +1878,16 @@ button:focus-visible,
     flex-wrap: wrap;
   }
   .scan-word-input {
-    flex: 1 1 calc(100% - 76px);
+    flex: 1 1 calc(100% - 116px);
+  }
+  .scan-pos-input {
+    flex: 0 0 72px;
+    width: 72px;
+    margin-left: 26px;
   }
   .scan-meaning-input {
-    flex: 1 1 100%;
-    margin-left: 26px;
+    flex: 1 1 calc(100% - 110px);
+    margin-left: 0;
   }
   .scan-suggestion {
     margin-left: 0;
@@ -2029,4 +2063,79 @@ button:focus-visible,
   padding: 10px 12px;
   font-size: 13px;
   overflow-wrap: anywhere;
+}
+
+/* Batch 1 Teacher Fixes (v1.4.2): Wordbook Detail/Edit & Dictation Loop */
+.wb-row-main.is-clickable {
+  cursor: pointer;
+  border-radius: 8px;
+  padding: 4px 6px;
+  margin: -4px -6px;
+  transition: background 0.12s ease;
+}
+
+.wb-row-main.is-clickable:hover,
+.wb-row-main.is-clickable:focus-visible {
+  background: var(--primary-soft);
+}
+
+.wb-detail-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.wb-edit-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.wb-edit-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+}
+
+@media (min-width: 520px) {
+  .wb-edit-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+.dict-mode-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.dict-meaning-prompt {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  max-width: 100%;
+  margin: 0 auto 12px;
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--primary-soft);
+  color: var(--ink);
+  font-size: 16px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.dict-phrase-hint {
+  margin-bottom: 8px;
+}
+
+.dict-requeue-note {
+  margin-top: 6px;
+  color: var(--warn);
+  font-size: 12px;
+  font-weight: 600;
 }

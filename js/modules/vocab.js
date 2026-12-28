@@ -45,10 +45,13 @@
 
   // Dictation state
   let dictPool = "today"; // "today" | "weak" | "due" | "all"
+  let dictMode = "audio"; // "audio" | "meaning"
   let dictQueue = [];
   let dictIndex = 0;
+  let dictRoundTotal = 0;
+  let dictRecords = {}; // { [key]: { attempts, wrongCount, firstTryCorrect, passed } }
   let dictHintVisible = false;
-  let dictSubmitted = null; // null | { diff, result, typed }
+  let dictSubmitted = null; // null | { diff, result, typed, requeued }
   let dictKeyHandler = null;
 
   // Article state (generated articles stay in memory until explicitly favorited)
@@ -112,6 +115,11 @@
 
   function isLocalApiUrl(url) {
     return /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(String(url || ""));
+  }
+
+  function hasMainApiConfigured() {
+    const s = (EL.Store && EL.Store.getState().settings) || {};
+    return Boolean(String(s.apiKey || "").trim()) || isLocalApiUrl(s.apiBaseUrl);
   }
 
   function getLatestBatchInfo() {
@@ -191,7 +199,8 @@
       id: r.id || ("sc_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6) + "_" + (idx || 0)),
       word,
       rawWord: r.rawWord !== undefined ? String(r.rawWord) : word,
-      pos: String(r.pos || "").trim(),
+      ipa: String(r.ipa || "").trim().slice(0, 48),
+      pos: String(r.pos || "").trim().slice(0, 24),
       meaning: String(r.meaning || "").trim(),
       checked: typeof r.checked === "boolean" ? r.checked : !isUnreadable && Boolean(word),
       inWordbook: word ? Boolean(EL.Store.getWord(word)) : false,
@@ -336,25 +345,71 @@
     }
   }
 
+  const PASTE_LINE_PREFIX_RE = /^(?:(?:\(\d+\)|（\d+）|\[\d+\]|【\d+】|\d+\s*[.、)\]:：]|[\u2460-\u2473])|[-*•·\u25aa\u25ab\u25cf\u25cb\u25c6\u25c7\u27a4\u25ba]+)\s*/;
+  const PASTE_POS_ATOM = "(?:modal\\s+v|interj|prep|conj|pron|abbr|adj|adv|art|aux|det|int|num|phr|vt|vi|pl|ad|n|v|a)\\.";
+  const PASTE_POS_COMPOUND = `(?:${PASTE_POS_ATOM}(?:\\s*[&/／]\\s*${PASTE_POS_ATOM})*)`;
+  const PASTE_IPA_RE = /^([a-zA-Z][a-zA-Z0-9\s'\-\.]{0,56}?)\s+(\/[^\/\n]{1,44}\/|\[[^\]\n\u3400-\u9fff]{2,44}\])(?:\s+(.*)|$)/;
+  const PASTE_POS_START_RE = new RegExp(
+    `^(?:\\((${PASTE_POS_COMPOUND})\\)|（(${PASTE_POS_COMPOUND})）|(${PASTE_POS_COMPOUND}))(?=$|\\s|[:：\\-—–\\t\\u3400-\\u9fff])\\s*[:：\\-—–\\t]?\\s*(.*)$`,
+    "i"
+  );
+  const PASTE_POS_LINE_RE = new RegExp(
+    `^([a-zA-Z][a-zA-Z0-9\\s'\\-\\.]{0,56}?)(?:\\s*[:：\\-—–\\t]\\s*|\\s+)(?:\\((${PASTE_POS_COMPOUND})\\)|（(${PASTE_POS_COMPOUND})）|(${PASTE_POS_COMPOUND}))(?=$|\\s|[:：\\-—–\\t\\u3400-\\u9fff])\\s*[:：\\-—–\\t]?\\s*(.*)$`,
+    "i"
+  );
+
+  function stripPasteLeadingMarkers(str) {
+    let out = String(str || "").trim();
+    let guard = 0;
+    while (guard < 3 && PASTE_LINE_PREFIX_RE.test(out)) {
+      out = out.replace(PASTE_LINE_PREFIX_RE, "").trim();
+      guard += 1;
+    }
+    return out;
+  }
+
+  function cleanParsedWordToken(wordRaw) {
+    let w = stripPasteLeadingMarkers(wordRaw).replace(/\s+/g, " ").trim();
+    w = w.replace(/^[,;:!?'"()[\]（）、]+/, "").replace(/[,;:!?'"()[\]（）、]+$/, "").trim();
+    // Preserve trailing period only for known abbreviations like sb. / sth. / a.m. / p.m.
+    if (w.endsWith(".") && !/(?:sb|sth|a\.m|p\.m|etc|e\.g|i\.e)\.$/i.test(w)) {
+      w = w.replace(/\.+$/, "").trim();
+    }
+    return w;
+  }
+
+  function looksLikeBracketIpa(bracketToken) {
+    const inner = String(bracketToken || "").slice(1, -1).trim();
+    if (inner.length < 2) return false;
+    if (/^(?:u|c|u\/c|c\/u|pl\.?|sb\.?|sth\.?|doing|to\s+do|adj\.?|adv\.?|n\.?|v\.?)$/i.test(inner)) {
+      return false;
+    }
+    return true;
+  }
+
   function parsePastedWordText(rawText) {
     const text = String(rawText || "").replace(/\r\n/g, "\n").trim();
     if (!text) return [];
     const lines = text.split("\n");
     const items = [];
     const seen = new Set();
-    const pushWord = (wordRaw, meaningRaw) => {
-      const w = String(wordRaw || "").trim().replace(/^[-*•\d.)、\s]+/, "").replace(/[.,;:!?'"()[\]]+$/, "").trim();
-      if (!w || !/[a-zA-Z]/.test(w) || w.length > 64) return;
+    const pushWord = (wordRaw, meaningRaw, posRaw, ipaRaw) => {
+      const w = cleanParsedWordToken(wordRaw);
+      if (!w || !/[a-zA-Z]/.test(w) || /[\u3400-\u9fff]/.test(w) || w.length > 64) return;
       const key = w.toLowerCase();
       if (seen.has(key)) return;
       seen.add(key);
+      const cleanPos = String(posRaw || "").replace(/\s+/g, " ").trim().slice(0, 24);
+      const cleanIpa = String(ipaRaw || "").trim().slice(0, 48);
+      const cleanMeaning = String(meaningRaw || "").replace(/^[:：\-—–\t\s]+/, "").trim().slice(0, 120);
       items.push(
         makeScanItem(
           {
             id: "sc_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6) + "_" + items.length,
             word: w,
-            pos: "",
-            meaning: String(meaningRaw || "").trim().slice(0, 60),
+            ipa: cleanIpa,
+            pos: cleanPos,
+            meaning: cleanMeaning,
             checked: true
           },
           items.length
@@ -363,24 +418,65 @@
     };
 
     lines.forEach((line) => {
-      const trimmed = line.trim();
-      if (!trimmed) return;
-      const kv = trimmed.match(/^([a-zA-Z][a-zA-Z0-9\s'\-]{0,48}?)\s*(?:[:：\-—\t]|\s{1,})\s*([^\x00-\x7F].*)$/);
-      if (kv) {
-        pushWord(kv[1], kv[2]);
+      const cleanLine = stripPasteLeadingMarkers(line);
+      if (!cleanLine) return;
+
+      // 1. Word/phrase + IPA (/.../ or [...]) + optional POS + optional meaning
+      const ipaMatch = cleanLine.match(PASTE_IPA_RE);
+      if (ipaMatch && (ipaMatch[2].startsWith("/") || looksLikeBracketIpa(ipaMatch[2]))) {
+        const engPart = ipaMatch[1].trim();
+        const ipaPart = ipaMatch[2].trim();
+        const tail = String(ipaMatch[3] || "").trim();
+        const tailPos = tail.match(PASTE_POS_START_RE);
+        if (tailPos) {
+          const posVal = (tailPos[1] || tailPos[2] || tailPos[3] || "").trim();
+          pushWord(engPart, tailPos[4] || "", posVal, ipaPart);
+        } else {
+          pushWord(engPart, tail, "", ipaPart);
+        }
         return;
       }
-      const parts = trimmed.split(/[,，;；、|]+/);
-      parts.forEach((part) => {
-        const clean = part.trim();
-        if (!clean) return;
-        const spaceWords = clean.split(/\s+/);
-        if (parts.length === 1 && spaceWords.length >= 4 && spaceWords.every((t) => /^[a-zA-Z'\-]+$/.test(t))) {
-          spaceWords.forEach((t) => pushWord(t, ""));
-        } else {
-          pushWord(clean, "");
+
+      // 2. Word/phrase + explicit POS marker + optional Chinese meaning (preserves Chinese commas/semicolons/brackets)
+      const posMatch = cleanLine.match(PASTE_POS_LINE_RE);
+      if (posMatch) {
+        const posVal = (posMatch[2] || posMatch[3] || posMatch[4] || "").trim();
+        pushWord(posMatch[1], posMatch[5] || "", posVal, "");
+        return;
+      }
+
+      // 3. Word/phrase + Chinese meaning (without explicit POS); keep full Chinese punctuation intact
+      const cjkIdx = cleanLine.search(/[\u3400-\u9fff]/);
+      if (cjkIdx > 0) {
+        let splitIdx = cjkIdx;
+        const beforeCjk = cleanLine.slice(0, cjkIdx);
+        const leadPrefix = beforeCjk.match(/(?:(?:\s+|[:：\-—–\t]\s*)((?:\[[UC]\]\s*|[（(【「『]+\s*)+))$/i);
+        if (leadPrefix && leadPrefix[1]) {
+          splitIdx = cjkIdx - leadPrefix[1].length;
         }
-      });
+        const leftRaw = cleanLine.slice(0, splitIdx).replace(/[:：\-—–\t\s]+$/, "").trim();
+        const rightRaw = cleanLine.slice(splitIdx).trim();
+        if (leftRaw && /[a-zA-Z]/.test(leftRaw) && !/[\u3400-\u9fff]/.test(leftRaw)) {
+          pushWord(leftRaw, rightRaw, "", "");
+          return;
+        }
+      }
+
+      // 4. Pure English line (no Chinese / IPA / POS): split only on explicit list delimiters or 7+ bare words
+      if (/[,，;；、|\t/]/.test(cleanLine)) {
+        cleanLine.split(/[,，;；、|\t/]+/).forEach((part) => {
+          const trimmedPart = part.trim();
+          if (trimmedPart) pushWord(trimmedPart, "", "", "");
+        });
+        return;
+      }
+
+      const spaceWords = cleanLine.split(/\s+/).filter(Boolean);
+      if (spaceWords.length >= 7 && spaceWords.every((t) => /^[a-zA-Z'\-]+$/.test(t))) {
+        spaceWords.forEach((t) => pushWord(t, "", "", ""));
+      } else {
+        pushWord(cleanLine, "", "", "");
+      }
     });
     return items.slice(0, 40);
   }
@@ -666,6 +762,13 @@
     }
 
     dictQueue = dictQueue.filter((k) => Boolean(EL.Store.getWord(k)));
+    Object.keys(dictRecords).forEach((k) => {
+      if (!EL.Store.getWord(k)) delete dictRecords[k];
+    });
+    if (!dictQueue.length) {
+      dictIndex = 0;
+      dictRoundTotal = 0;
+    }
     if (dictIndex >= dictQueue.length || (dictSubmitted && (!dictQueue[dictIndex] || !EL.Store.getWord(dictQueue[dictIndex])))) {
       dictSubmitted = null;
       dictHintVisible = false;
@@ -718,14 +821,15 @@
     const collocs = (w.collocations || [])
       .map((c) => `<span class="tag">${EL.escapeHtml(c)}</span>`)
       .join("");
+    const hideMastered = Boolean(options.hideMastered);
 
     return `
       <div class="word-card">
         <div class="word-head">
           <div>
             <span class="word-term">${EL.escapeHtml(w.word)}</span>
-            <span class="tag">${EL.escapeHtml(w.pos || "词")}</span>
-            <span class="cefr-badge">${EL.escapeHtml(w.cefr || "B1")}</span>
+            ${w.pos ? `<span class="tag">${EL.escapeHtml(w.pos)}</span>` : ""}
+            ${w.cefr ? `<span class="cefr-badge">${EL.escapeHtml(w.cefr)}</span>` : ""}
           </div>
           ${renderAudioButtons(w.word)}
         </div>
@@ -734,7 +838,7 @@
           US ${EL.escapeHtml(w.usIpa || "-")} &nbsp;·&nbsp; UK ${EL.escapeHtml(w.ukIpa || "-")}
         </div>
 
-        <div><strong>释义：</strong>${EL.escapeHtml(w.meaning)}</div>
+        <div><strong>释义：</strong>${EL.escapeHtml(w.meaning || "待补全释义")}</div>
 
         ${collocs ? `<div class="chip-list">${collocs}</div>` : ""}
 
@@ -755,9 +859,13 @@
         ${
           options.showActions !== false
             ? `<div class="row-between" style="margin-top:4px;">
-                <button type="button" class="btn btn-sm ${isMastered ? "btn-success" : "btn-ghost"}" data-toggle-mastered="${EL.escapeHtml(w.key)}">
-                  ${isMastered ? "已掌握（恢复学习）" : "已认识（跳过）"}
-                </button>
+                ${
+                  hideMastered
+                    ? `<span></span>`
+                    : `<button type="button" class="btn btn-sm ${isMastered ? "btn-success" : "btn-ghost"}" data-toggle-mastered="${EL.escapeHtml(w.key)}">
+                        ${isMastered ? "已掌握（恢复学习）" : "已认识（跳过）"}
+                      </button>`
+                }
                 <button type="button" class="btn btn-sm btn-soft" data-send-sentence="${EL.escapeHtml(w.key)}">
                   去造句
                 </button>
@@ -1206,21 +1314,22 @@
     }
   }
 
-  async function confirmScanAndGenerateArticles() {
+  async function saveConfirmedScanItems() {
     const checked = scanItems
       .filter((item) => item.checked && String(item.word || "").trim().length > 0)
       .map((item) => ({
         word: String(item.word).trim(),
+        ipa: String(item.ipa || "").trim(),
         pos: String(item.pos || "").trim(),
         meaning: String(item.meaning || "").trim()
       }));
     if (!checked.length) {
       EL.App.toast("请至少勾选 1 个单词", "warn");
-      return;
+      return null;
     }
     if (checked.length > PHOTO_MAX_WORDS) {
       EL.App.toast(`单批最多支持 ${PHOTO_MAX_WORDS} 词，请取消部分勾选后分批学习`, "warn");
-      return;
+      return null;
     }
 
     const unresolvedIssues = scanItems.filter(
@@ -1236,7 +1345,7 @@
           `还有 ${unresolvedIssues.length} 个疑似拼错或释义不符的单词未处理（${sample}${unresolvedIssues.length > 3 ? " 等" : ""}），确定仍按当前拼写录入吗？`
         )
       ) {
-        return;
+        return null;
       }
     }
 
@@ -1249,6 +1358,7 @@
       dedup.push(item);
     });
 
+    const source = scanSource;
     const batchId = "batch_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
     const savedKeys = [];
     for (let i = 0; i < dedup.length; i += 1) {
@@ -1257,11 +1367,12 @@
       const rec = await EL.Store.upsertWord(
         {
           word: item.word,
+          usIpa: (existing && existing.usIpa) || item.ipa || "",
           pos: item.pos || (existing && existing.pos) || "",
           meaning: item.meaning || (existing && existing.meaning) || "",
           cefr: (existing && existing.cefr) || "",
-          topic: scanSource === "photo" ? "拍照采集" : "手动录入",
-          source: scanSource,
+          topic: source === "photo" ? "拍照采集" : "手动录入",
+          source,
           batchId,
           status: "learning"
         },
@@ -1273,13 +1384,21 @@
 
     // Release raw preview image and transient audit state from memory right after confirmation.
     resetScanState();
+    lastGeneratedKeys = savedKeys.slice();
+    selectedArticleWords = dedup.map((d) => d.word).slice(0, 8);
+    return { batchId, savedKeys, dedup, source };
+  }
+
+  async function confirmScanAndGenerateArticles() {
+    const saved = await saveConfirmedScanItems();
+    if (!saved) return;
 
     const runId = ++batchRunId;
     activeBatch = {
-      batchId,
-      source: scanSource,
-      wordKeys: savedKeys,
-      wordInputs: dedup.map((d) => ({ word: d.word, meaning: d.meaning })),
+      batchId: saved.batchId,
+      source: saved.source,
+      wordKeys: saved.savedKeys,
+      wordInputs: saved.dedup.map((d) => ({ word: d.word, meaning: d.meaning })),
       groups: [],
       themes: [],
       uncoveredAttached: 0,
@@ -1292,8 +1411,6 @@
       enrichDone: false,
       enrichError: ""
     };
-    lastGeneratedKeys = savedKeys.slice();
-    selectedArticleWords = dedup.map((d) => d.word).slice(0, 8);
     tempArticles = [];
     activeArticleId = null;
     showTranslation = false;
@@ -1308,14 +1425,61 @@
     runBatchEnrich(activeBatch, runId);
   }
 
+  async function confirmScanDirect(targetAction) {
+    const saved = await saveConfirmedScanItems();
+    if (!saved) return;
+
+    const runId = ++batchRunId;
+    activeBatch = {
+      batchId: saved.batchId,
+      source: saved.source,
+      wordKeys: saved.savedKeys,
+      wordInputs: saved.dedup.map((d) => ({ word: d.word, meaning: d.meaning })),
+      groups: [],
+      themes: [],
+      uncoveredAttached: 0,
+      manualSplit: false,
+      planning: false,
+      planError: "",
+      style: articleStyle,
+      partStatuses: [],
+      enriching: false,
+      enrichDone: false,
+      enrichError: ""
+    };
+    cleanupPasteListener();
+
+    // Only trigger background card enrichment when main API is configured (no doomed error when offline/keyless)
+    if (hasMainApiConfigured()) {
+      runBatchEnrich(activeBatch, runId);
+    }
+
+    if (targetAction === "dictation") {
+      dictPool = "today";
+      buildDictationQueue(saved.savedKeys);
+      EL.Speech.stop();
+      cleanupFlashcardKeys();
+      activeSubTab = "dictation";
+      EL.App.toast(`已入库 ${saved.savedKeys.length} 词，开始听写`, "success");
+      renderCurrent();
+      autoSpeakDictationWordIfAudio();
+    } else {
+      const started = startBatchFlashcard(activeBatch);
+      EL.App.toast(
+        started ? `已入库 ${saved.savedKeys.length} 词，开始闪卡学习` : `已入库 ${saved.savedKeys.length} 词`,
+        "success"
+      );
+    }
+  }
+
   function startBatchFlashcard(batch) {
     if (!batch || !batch.wordKeys.length) {
       EL.App.toast("本批没有可背的单词", "warn");
-      return;
+      return false;
     }
     const saved = loadSavedSession();
     if (saved && saved.queue.length > 0) {
-      if (!window.confirm("你有一组未结算的闪卡进度，开启本批闪卡会覆盖它，确定继续吗？")) return;
+      if (!window.confirm("你有一组未结算的闪卡进度，开启本批闪卡会覆盖它，确定继续吗？")) return false;
     }
     const words = batch.wordKeys
       .map((k) => {
@@ -1326,7 +1490,7 @@
       .filter(Boolean);
     if (!words.length) {
       EL.App.toast("本批单词已从词库移除", "warn");
-      return;
+      return false;
     }
     activeSessionRunId += 1;
     const session = createSessionObject("learn", words, words.length, false);
@@ -1335,6 +1499,7 @@
     EL.Speech.stop();
     activeSubTab = "learn";
     renderCurrent();
+    return true;
   }
 
   function startReviewSession(forceFreePractice, customKeys) {
@@ -1823,9 +1988,9 @@
             <button type="button" class="btn btn-sm btn-ghost" id="btn-scan-back-entry">返回</button>
           </div>
           <p class="hint" style="margin:0 0 10px;">
-            支持换行、逗号、空格分隔英文单词；每行也可以带上中文释义（如 <code>clarify 澄清</code>）。可用手机相册自带识图复制后粘到这里。
+            支持教材/笔记格式（含序号、音标、词性、多词短语与完整中文释义），也支持逗号或换行分隔。
           </p>
-          <textarea id="paste-words-input" class="textarea" rows="7" placeholder="clarify 澄清&#10;reschedule 改期&#10;hesitate, grab, appreciate">${EL.escapeHtml(pasteRawText)}</textarea>
+          <textarea id="paste-words-input" class="textarea" rows="7" placeholder="1. encourage v. 鼓励&#10;2. look forward to 期待，盼望&#10;3. advice n. 建议（不可数）&#10;4. get on well with">${EL.escapeHtml(pasteRawText)}</textarea>
           <div class="row-between" style="margin-top:12px;">
             <span class="hint">最多支持 ${PHOTO_MAX_WORDS} 词/批，解析后可继续增删勾选</span>
             <button type="button" class="btn btn-primary" id="btn-paste-parse">解析词表</button>
@@ -1918,6 +2083,7 @@
         ].filter(Boolean).join(" ");
 
         const badges = [];
+        if (it.ipa) badges.push(`<span class="tag scan-ipa-tag">${EL.escapeHtml(it.ipa)}</span>`);
         if (it.locationHint) badges.push(`<span class="tag scan-loc-tag">${EL.escapeHtml(it.locationHint)}</span>`);
         if (!isUnreadablePlaceholder && it.inWordbook) badges.push(`<span class="tag tag-warn scan-dup-tag">已有</span>`);
         if (!isUnreadablePlaceholder && it.certainty === "low") badges.push(`<span class="tag tag-warn scan-dup-tag">偏模糊</span>`);
@@ -1970,7 +2136,9 @@
             <div class="scan-row-main">
               <input type="checkbox" class="scan-check" data-scan-toggle="${EL.escapeHtml(it.id)}" ${it.checked ? "checked" : ""} aria-label="选中 ${EL.escapeHtml(it.word || it.locationHint || "单词")}" />
               <input type="text" class="input scan-word-input" data-scan-word="${EL.escapeHtml(it.id)}" value="${EL.escapeHtml(it.word)}" placeholder="${EL.escapeHtml(placeholderWord)}" />
+              <input type="text" class="input scan-pos-input" data-scan-pos="${EL.escapeHtml(it.id)}" value="${EL.escapeHtml(it.pos || "")}" placeholder="词性" aria-label="词性" />
               <input type="text" class="input scan-meaning-input" data-scan-meaning="${EL.escapeHtml(it.id)}" value="${EL.escapeHtml(it.meaning)}" placeholder="中文释义（可选）" />
+              <button type="button" class="audio-btn scan-speak-btn" data-scan-speak="${EL.escapeHtml(it.id)}" title="发音试听" aria-label="发音试听">${ICON_SPEAKER}</button>
               ${badges.join("")}
               <button type="button" class="btn btn-sm btn-ghost scan-del-btn" data-scan-del="${EL.escapeHtml(it.id)}" aria-label="删除">×</button>
             </div>
@@ -1978,6 +2146,8 @@
           </div>
         `;
       };
+
+      const confirmDisabled = checkedCount === 0 || checkedCount > PHOTO_MAX_WORDS;
 
       return `
         <div class="card photo-card">
@@ -2036,14 +2206,23 @@
 
           <div class="scan-add-row">
             <input type="text" id="scan-add-word" class="input" placeholder="手动补词（英文）" />
+            <input type="text" id="scan-add-pos" class="input scan-pos-input" placeholder="词性" aria-label="补词词性" />
             <input type="text" id="scan-add-meaning" class="input" placeholder="释义（可选）" />
             <button type="button" class="btn btn-sm btn-soft" id="btn-scan-add">添加</button>
           </div>
 
           <div class="scan-confirm-footer">
-            <button type="button" class="btn btn-primary fc-start-btn" id="btn-scan-confirm" ${checkedCount === 0 || checkedCount > PHOTO_MAX_WORDS ? "disabled" : ""}>
+            <button type="button" class="btn btn-primary fc-start-btn" id="btn-scan-confirm" ${confirmDisabled ? "disabled" : ""}>
               确认并由 AI 分篇成文
             </button>
+            <div class="row scan-confirm-alt-row">
+              <button type="button" class="btn btn-soft btn-sm" id="btn-scan-save-flashcard" ${confirmDisabled ? "disabled" : ""}>
+                直接入库并去闪卡
+              </button>
+              <button type="button" class="btn btn-ghost btn-sm" id="btn-scan-save-dictation" ${confirmDisabled ? "disabled" : ""}>
+                直接入库并去听写
+              </button>
+            </div>
           </div>
         </div>
       `;
@@ -2207,51 +2386,151 @@
   }
 
   /* ---------------- 3. DICTATION SUB-TAB ---------------- */
-  function buildDictationQueue() {
-    const todayWords = EL.Store.getTodayWords();
-    const weakWords = EL.Store.getWeakWords(20);
-    const dueWords = EL.Store.getDueWords();
-    const allWords = EL.Store.getAllWords();
+  function formatWordHintText(w) {
+    if (!w) return "暂无释义";
+    const parts = [w.pos, w.meaning].map((s) => String(s || "").trim()).filter(Boolean);
+    return parts.length ? parts.join(" · ") : "暂无释义";
+  }
 
+  function buildDictationQueue(customKeys) {
     let picked = [];
-    if (dictPool === "today") picked = todayWords;
-    else if (dictPool === "weak") picked = weakWords;
-    else if (dictPool === "due") picked = dueWords;
-    else picked = allWords;
+    if (Array.isArray(customKeys) && customKeys.length) {
+      picked = customKeys.map((k) => EL.Store.getWord(k)).filter(Boolean);
+    } else {
+      const todayWords = EL.Store.getTodayWords();
+      const weakWords = EL.Store.getWeakWords(20);
+      const dueWords = EL.Store.getDueWords();
+      const allWords = EL.Store.getAllWords();
 
-    dictQueue = picked.map((w) => w.key);
+      if (dictPool === "today") picked = todayWords;
+      else if (dictPool === "weak") picked = weakWords;
+      else if (dictPool === "due") picked = dueWords;
+      else picked = allWords;
+    }
+
+    const seen = new Set();
+    const keys = [];
+    picked.forEach((w) => {
+      if (w && !seen.has(w.key)) {
+        seen.add(w.key);
+        keys.push(w.key);
+      }
+    });
+
+    dictQueue = keys;
     dictIndex = 0;
+    dictRoundTotal = keys.length;
+    dictRecords = {};
+    keys.forEach((k) => {
+      dictRecords[k] = { attempts: 0, wrongCount: 0, firstTryCorrect: false, passed: false };
+    });
     dictHintVisible = false;
     dictSubmitted = null;
+  }
+
+  function autoSpeakDictationWordIfAudio() {
+    if (activeSubTab !== "dictation" || dictMode !== "audio" || dictSubmitted) return;
+    const w = dictQueue[dictIndex] ? EL.Store.getWord(dictQueue[dictIndex]) : null;
+    if (w) EL.Speech.speakWord(w.word);
+  }
+
+  function advanceDictation() {
+    dictIndex += 1;
+    dictHintVisible = false;
+    dictSubmitted = null;
+    renderCurrent();
+    autoSpeakDictationWordIfAudio();
   }
 
   function bindDictationKeys() {
     cleanupDictationKeys();
     dictKeyHandler = (e) => {
       if (activeSubTab !== "dictation") return;
-      const modalOpen = !document.getElementById("modal-root").hidden;
-      if (modalOpen) return;
-      if ((e.key === "r" || e.key === "R") && document.activeElement && document.activeElement.id !== "dict-input") {
+      const modal = document.getElementById("modal-root");
+      if (modal && !modal.hidden) return;
+      const activeEl = document.activeElement;
+      if ((e.key === "r" || e.key === "R") && (!activeEl || activeEl.id !== "dict-input")) {
         e.preventDefault();
         const w = EL.Store.getWord(dictQueue[dictIndex]);
         if (w) EL.Speech.speakWord(w.word);
       } else if (
         e.key === "Enter" &&
         dictSubmitted &&
-        document.activeElement &&
-        document.activeElement.id !== "dict-input" &&
-        document.activeElement.id !== "btn-dict-next"
+        (!activeEl || (activeEl.id !== "dict-input" && activeEl.id !== "btn-dict-next" && activeEl.id !== "btn-dict-retry-now"))
       ) {
         e.preventDefault();
-        dictIndex += 1;
-        dictHintVisible = false;
-        dictSubmitted = null;
-        renderCurrent();
-        const nextW = EL.Store.getWord(dictQueue[dictIndex]);
-        if (nextW) EL.Speech.speakWord(nextW.word);
+        advanceDictation();
       }
     };
     document.addEventListener("keydown", dictKeyHandler);
+  }
+
+  function renderDictationSummary() {
+    const recKeys = Object.keys(dictRecords);
+    const total = recKeys.length || dictRoundTotal;
+    const firstCorrect = recKeys.filter((k) => dictRecords[k] && dictRecords[k].firstTryCorrect).length;
+    const accuracy = total > 0 ? Math.round((firstCorrect / total) * 100) : 0;
+    const missedEntries = recKeys
+      .filter((k) => dictRecords[k] && dictRecords[k].wrongCount > 0)
+      .map((k) => ({ key: k, wordObj: EL.Store.getWord(k), rec: dictRecords[k] }))
+      .filter((x) => Boolean(x.wordObj));
+
+    return `
+      <div class="fc-summary" style="padding:12px 4px;">
+        <div class="fc-entry-head">
+          <h3 style="margin:0 0 4px;">本轮听写完成</h3>
+          <div class="hint">${missedEntries.length ? `共有 ${missedEntries.length} 个易错词可一键重听巩固` : "全部拼写正确"}</div>
+        </div>
+
+        <div class="fc-summary-grid">
+          <div class="fc-stat">
+            <span class="fc-stat-val">${total}</span>
+            <span class="fc-stat-label">听写词数</span>
+          </div>
+          <div class="fc-stat">
+            <span class="fc-stat-val">${accuracy}%</span>
+            <span class="fc-stat-label">首次正确率</span>
+          </div>
+          <div class="fc-stat">
+            <span class="fc-stat-val">${missedEntries.length}</span>
+            <span class="fc-stat-label">本轮错词</span>
+          </div>
+        </div>
+
+        ${
+          missedEntries.length
+            ? `<div style="margin-top:16px;">
+                <div class="hint" style="margin-bottom:8px;">错词清单</div>
+                <div class="fc-missed-list">
+                  ${missedEntries
+                    .map(
+                      ({ wordObj, rec }) => `
+                        <div class="fc-missed-item">
+                          <div class="fc-missed-info">
+                            <strong>${EL.escapeHtml(wordObj.word)}</strong>
+                            <span class="hint">${EL.escapeHtml(formatWordHintText(wordObj))} · 错 ${rec.wrongCount} 次</span>
+                          </div>
+                          ${renderAudioButtons(wordObj.word)}
+                        </div>
+                      `
+                    )
+                    .join("")}
+                </div>
+              </div>`
+            : ""
+        }
+
+        <div class="fc-summary-actions">
+          ${
+            missedEntries.length
+              ? `<button type="button" class="btn btn-primary" id="btn-dict-retry-missed">再听错词（${missedEntries.length} 词）</button>`
+              : ""
+          }
+          <button type="button" class="btn ${missedEntries.length ? "btn-soft" : "btn-primary"}" id="btn-dict-restart">再听一轮</button>
+          <button type="button" class="btn btn-ghost" id="btn-dict-to-sentence">去造句</button>
+        </div>
+      </div>
+    `;
   }
 
   function renderDictation() {
@@ -2266,10 +2545,18 @@
 
     const curWord = dictQueue[dictIndex] ? EL.Store.getWord(dictQueue[dictIndex]) : null;
     const settings = EL.Store.getState().settings;
+    const isSilent = dictMode === "meaning";
+    const curRec = curWord && dictRecords[curWord.key];
+    const isRequeueTurn = Boolean(curRec && curRec.wrongCount > 0 && !dictSubmitted);
+    const wordCount = curWord ? String(curWord.word || "").trim().split(/\s+/).filter(Boolean).length : 0;
+    const isPhrase = wordCount >= 2;
+    const inputPlaceholder = isPhrase
+      ? (isSilent ? `默写短语（共 ${wordCount} 词）` : `输入短语（共 ${wordCount} 词）`)
+      : (isSilent ? "根据中文释义默写英文" : "输入听到的单词");
 
     return `
       <div class="card">
-        <div class="row-between" style="margin-bottom:12px;">
+        <div class="row-between" style="margin-bottom:10px;">
           <div class="chip-list">
             <button type="button" class="chip ${dictPool === "today" ? "is-selected" : ""}" data-dict-pool="today">今日词</button>
             <button type="button" class="chip ${dictPool === "weak" ? "is-selected" : ""}" data-dict-pool="weak">易错词</button>
@@ -2281,6 +2568,11 @@
               ${settings.accent === "en-GB" ? "英音 UK" : "美音 US"}
             </button>
           </div>
+        </div>
+
+        <div class="dict-mode-row">
+          <button type="button" class="chip ${!isSilent ? "is-selected" : ""}" data-dict-mode="audio">听音拼写</button>
+          <button type="button" class="chip ${isSilent ? "is-selected" : ""}" data-dict-mode="meaning">看义默写（静音）</button>
         </div>
 
         ${
@@ -2302,22 +2594,34 @@
                 }
               </div>`
             : !curWord
-              ? `<div class="empty-state">
-                  <div>这一组听写已完成</div>
-                  <button type="button" class="btn btn-primary" style="margin-top:12px;" id="btn-dict-restart">再听一轮</button>
-                </div>`
+              ? renderDictationSummary()
               : `<div class="dictation-box">
-                <div class="hint" style="margin-bottom:10px;">第 ${dictIndex + 1} / ${dictQueue.length} 词（按 R 重播）</div>
-                <div class="row" style="justify-content:center;margin-bottom:14px;">
-                  <button type="button" class="btn btn-primary" id="btn-dict-play">${ICON_SPEAKER} 播放发音</button>
-                  <button type="button" class="btn btn-ghost" id="btn-dict-hint">
-                    ${dictHintVisible ? "隐藏释义" : "显示释义"}
-                  </button>
+                <div class="hint" style="margin-bottom:10px;">
+                  第 ${dictIndex + 1} / ${dictQueue.length} 词${isRequeueTurn ? " · 错词回炉" : ""}${isSilent ? "（静音模式）" : "（按 R 重播）"}
                 </div>
 
                 ${
-                  dictHintVisible
-                    ? `<div class="tag" style="margin-bottom:12px;">${EL.escapeHtml(curWord.pos)} · ${EL.escapeHtml(curWord.meaning)}</div>`
+                  isSilent
+                    ? `<div class="dict-meaning-prompt">${EL.escapeHtml(formatWordHintText(curWord))}</div>
+                       <div class="row" style="justify-content:center;margin-bottom:12px;">
+                         <button type="button" class="btn btn-sm btn-ghost" id="btn-dict-play">${ICON_SPEAKER} 需要时播音</button>
+                       </div>`
+                    : `<div class="row" style="justify-content:center;margin-bottom:14px;">
+                         <button type="button" class="btn btn-primary" id="btn-dict-play">${ICON_SPEAKER} 播放发音</button>
+                         <button type="button" class="btn btn-ghost" id="btn-dict-hint">
+                           ${dictHintVisible ? "隐藏释义" : "显示释义"}
+                         </button>
+                       </div>
+                       ${
+                         dictHintVisible
+                           ? `<div class="tag" style="margin-bottom:12px;">${EL.escapeHtml(formatWordHintText(curWord))}</div>`
+                           : ""
+                       }`
+                }
+
+                ${
+                  isPhrase
+                    ? `<div class="dict-phrase-hint"><span class="tag">短语 · 共 ${wordCount} 词</span></div>`
                     : ""
                 }
 
@@ -2326,7 +2630,7 @@
                     id="dict-input"
                     class="input dictation-input"
                     type="text"
-                    placeholder="输入听到的单词"
+                    placeholder="${EL.escapeHtml(inputPlaceholder)}"
                     value="${dictSubmitted ? EL.escapeHtml(dictSubmitted.typed) : ""}"
                     ${dictSubmitted ? "readonly" : ""}
                     autocomplete="off"
@@ -2352,9 +2656,19 @@
                           <div class="hint" style="margin-top:6px;">
                             正确拼写：<strong>${EL.escapeHtml(curWord.word)}</strong> · ${EL.escapeHtml(dictSubmitted.result.nextReviewText)} · 词汇分 ${dictSubmitted.result.scoreDelta >= 0 ? "+" : ""}${dictSubmitted.result.scoreDelta}
                           </div>
+                          ${
+                            !dictSubmitted.diff.exact && dictSubmitted.requeued
+                              ? `<div class="dict-requeue-note">已自动加入本轮末尾回炉，也可以现在立即再拼一遍</div>`
+                              : ""
+                          }
                         </div>
-                        ${renderWordCard(curWord)}
-                        <div style="text-align:center;">
+                        ${renderWordCard(curWord, { showActions: true, hideMastered: !dictSubmitted.diff.exact })}
+                        <div class="row" style="justify-content:center;">
+                          ${
+                            !dictSubmitted.diff.exact
+                              ? `<button type="button" class="btn btn-soft" id="btn-dict-retry-now">立即再拼一遍</button>`
+                              : ""
+                          }
                           <button type="button" class="btn btn-primary" id="btn-dict-next">下一词</button>
                         </div>
                       </div>`
@@ -2388,20 +2702,240 @@
   }
 
   function buildInflectionBranches(lower) {
+    if (!buildInflectionBranches._tables) {
+      buildInflectionBranches._tables = {
+        irregular: {
+          arise: ["arose", "arisen"],
+          awake: ["awoke", "awoken"],
+          be: ["am", "is", "are", "was", "were", "been", "being"],
+          bear: ["bore", "borne", "born"],
+          beat: ["beaten"],
+          become: ["became"],
+          begin: ["began", "begun", "beginning"],
+          bend: ["bent"],
+          bet: ["betting"],
+          bind: ["bound"],
+          bite: ["bit", "bitten"],
+          bleed: ["bled"],
+          blow: ["blew", "blown"],
+          break: ["broke", "broken"],
+          breed: ["bred"],
+          bring: ["brought"],
+          broadcast: ["broadcasted"],
+          build: ["built"],
+          burn: ["burnt"],
+          buy: ["bought"],
+          can: ["could"],
+          catch: ["caught"],
+          choose: ["chose", "chosen"],
+          come: ["came"],
+          creep: ["crept"],
+          cut: ["cutting"],
+          deal: ["dealt"],
+          dig: ["dug", "digging"],
+          do: ["does", "did", "done", "doing"],
+          draw: ["drew", "drawn"],
+          dream: ["dreamt"],
+          drink: ["drank", "drunk"],
+          drive: ["drove", "driven"],
+          eat: ["ate", "eaten"],
+          fall: ["fell", "fallen"],
+          feed: ["fed"],
+          feel: ["felt"],
+          fight: ["fought"],
+          find: ["found"],
+          flee: ["fled"],
+          fly: ["flew", "flown"],
+          forbid: ["forbade", "forbidden", "forbidding"],
+          forget: ["forgot", "forgotten", "forgetting"],
+          forgive: ["forgave", "forgiven"],
+          freeze: ["froze", "frozen"],
+          get: ["got", "gotten", "getting"],
+          give: ["gave", "given"],
+          go: ["goes", "went", "gone", "going"],
+          grow: ["grew", "grown"],
+          hang: ["hung"],
+          have: ["has", "had", "having"],
+          hear: ["heard"],
+          hide: ["hid", "hidden"],
+          hit: ["hitting"],
+          hold: ["held"],
+          keep: ["kept"],
+          kneel: ["knelt"],
+          know: ["knew", "known"],
+          lay: ["laid", "laying"],
+          lead: ["led"],
+          lean: ["leant"],
+          leap: ["leapt"],
+          learn: ["learnt"],
+          leave: ["left"],
+          lend: ["lent"],
+          let: ["letting"],
+          lie: ["lay", "lain", "lying"],
+          light: ["lit"],
+          lose: ["lost"],
+          make: ["made"],
+          may: ["might"],
+          mean: ["meant"],
+          meet: ["met"],
+          mistake: ["mistook", "mistaken"],
+          overcome: ["overcame"],
+          overtake: ["overtook", "overtaken"],
+          pay: ["paid"],
+          prove: ["proven"],
+          put: ["putting"],
+          quit: ["quitting"],
+          ride: ["rode", "ridden"],
+          ring: ["rang", "rung"],
+          rise: ["rose", "risen"],
+          run: ["ran", "running"],
+          say: ["said"],
+          see: ["saw", "seen"],
+          seek: ["sought"],
+          sell: ["sold"],
+          send: ["sent"],
+          set: ["setting"],
+          sew: ["sewn"],
+          shake: ["shook", "shaken"],
+          shall: ["should"],
+          shine: ["shone"],
+          shoot: ["shot"],
+          show: ["shown"],
+          shrink: ["shrank", "shrunk"],
+          shut: ["shutting"],
+          sing: ["sang", "sung"],
+          sink: ["sank", "sunk"],
+          sit: ["sat", "sitting"],
+          sleep: ["slept"],
+          slide: ["slid"],
+          smell: ["smelt"],
+          sow: ["sown"],
+          speak: ["spoke", "spoken"],
+          speed: ["sped"],
+          spell: ["spelt"],
+          spend: ["spent"],
+          spill: ["spilt"],
+          spin: ["spun", "spinning"],
+          spit: ["spat", "spitting"],
+          split: ["splitting"],
+          spoil: ["spoilt"],
+          spring: ["sprang", "sprung"],
+          stand: ["stood"],
+          steal: ["stole", "stolen"],
+          stick: ["stuck"],
+          sting: ["stung"],
+          stink: ["stank", "stunk"],
+          strike: ["struck", "stricken"],
+          swear: ["swore", "sworn"],
+          sweep: ["swept"],
+          swell: ["swollen"],
+          swim: ["swam", "swum", "swimming"],
+          swing: ["swung"],
+          take: ["took", "taken"],
+          teach: ["taught"],
+          tear: ["tore", "torn"],
+          tell: ["told"],
+          think: ["thought"],
+          throw: ["threw", "thrown"],
+          tread: ["trod", "trodden"],
+          undergo: ["underwent", "undergone"],
+          understand: ["understood"],
+          undertake: ["undertook", "undertaken"],
+          upset: ["upsetting"],
+          wake: ["woke", "woken"],
+          wear: ["wore", "worn"],
+          weave: ["wove", "woven"],
+          weep: ["wept"],
+          wet: ["wetting"],
+          will: ["would"],
+          win: ["won", "winning"],
+          wind: ["wound"],
+          withdraw: ["withdrew", "withdrawn"],
+          withstand: ["withstood"],
+          wring: ["wrung"],
+          write: ["wrote", "written"],
+          child: ["children"],
+          man: ["men"],
+          woman: ["women"],
+          person: ["people"],
+          foot: ["feet"],
+          tooth: ["teeth"],
+          mouse: ["mice"],
+          leaf: ["leaves"],
+          life: ["lives"],
+          knife: ["knives"],
+          wife: ["wives"],
+          wolf: ["wolves"],
+          shelf: ["shelves"],
+          half: ["halves"],
+          thief: ["thieves"],
+          good: ["better", "best"],
+          bad: ["worse", "worst"],
+          far: ["farther", "further", "farthest", "furthest"],
+          little: ["less", "least"],
+          much: ["more", "most"],
+          many: ["more", "most"]
+        },
+        separable: {
+          up: 1, down: 1, out: 1, in: 1, on: 1, off: 1, away: 1,
+          back: 1, over: 1, through: 1, around: 1, aside: 1, apart: 1
+        }
+      };
+    }
+
+    const tables = buildInflectionBranches._tables;
     const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const branches = [`${esc(lower)}(?:s|es|ed|d|ing|er|est|ly)?`];
-    if (lower.length >= 3 && lower.endsWith("e") && !lower.endsWith("ee")) {
-      branches.push(`${esc(lower.slice(0, -1))}(?:ing|ed|er|est)`);
+    const singleWordBranches = (wordLower) => {
+      const w = String(wordLower || "").trim().toLowerCase();
+      if (!w) return [];
+      const branches = [`${esc(w)}(?:s|es|ed|d|ing|er|est|ly)?`];
+      if (w.length >= 3 && w.endsWith("ie")) {
+        branches.push(`${esc(w.slice(0, -2))}ying`);
+      }
+      if (w.length >= 3 && w.endsWith("e") && !w.endsWith("ee")) {
+        branches.push(`${esc(w.slice(0, -1))}(?:ing|ed|er|est)`);
+      }
+      if (w.length >= 3 && /[bcdfghjklmnpqrstvwxyz]y$/.test(w)) {
+        branches.push(`${esc(w.slice(0, -1))}(?:ies|ied|ier|iest|ily)`);
+      }
+      if (
+        w.length >= 3 &&
+        /^[a-z]*[bcdfghjklmnpqrstvwxyz][aeiou][bcdfghjklmnpqrstvz]$/.test(w)
+      ) {
+        branches.push(`${esc(w + w.slice(-1))}(?:ed|ing|er|est)`);
+      }
+      if (Object.prototype.hasOwnProperty.call(tables.irregular, w)) {
+        tables.irregular[w].forEach((form) => {
+          branches.push(esc(form));
+        });
+      }
+      return branches;
+    };
+
+    const clean = String(lower || "").trim().toLowerCase();
+    if (!clean) return [];
+    if (!/\s/.test(clean)) {
+      return singleWordBranches(clean);
     }
-    if (lower.length >= 3 && /[bcdfghjklmnpqrstvwxyz]y$/.test(lower)) {
-      branches.push(`${esc(lower.slice(0, -1))}(?:ies|ied|ier|iest|ily)`);
+    const tokens = clean.split(/\s+/).filter(Boolean);
+    if (tokens.length < 2) return singleWordBranches(tokens[0] || clean);
+
+    const headGroup = `(?:${singleWordBranches(tokens[0]).join("|")})`;
+    const tailJoin = tokens.slice(1).map(esc).join("\\s+");
+    const branches = [`${headGroup}\\s+${tailJoin}`];
+
+    // Allow object pronoun insertion for separable verb + adverb phrases (e.g. give it up / gave them up)
+    if (tokens.length === 2 && Object.prototype.hasOwnProperty.call(tables.separable, tokens[1])) {
+      branches.push(
+        `${headGroup}\\s+(?:it|them|him|her|me|us|you|this|that|myself|yourself|himself|herself|ourselves|themselves)\\s+${esc(tokens[1])}`
+      );
     }
-    if (
-      lower.length >= 3 &&
-      /^[a-z]*[bcdfghjklmnpqrstvwxyz][aeiou][bcdfghjklmnpqrstvz]$/.test(lower)
-    ) {
-      branches.push(`${esc(lower + lower.slice(-1))}(?:ed|ing|er|est)`);
-    }
+
+    // Also allow noun-phrase last-word inflection (e.g. gold medal -> gold medals)
+    const prefixJoin = tokens.slice(0, -1).map(esc).join("\\s+");
+    const lastGroup = `(?:${singleWordBranches(tokens[tokens.length - 1]).join("|")})`;
+    branches.push(`${prefixJoin}\\s+${lastGroup}`);
+
     return branches;
   }
 
@@ -2992,6 +3526,188 @@
     };
   }
 
+  function openWordbookDetailModal(wordKey, startEditing) {
+    const w = EL.Store.getWord(wordKey);
+    if (!w) return;
+    const editing = Boolean(startEditing);
+
+    if (!editing) {
+      const stats = w.stats || {};
+      const reps = (w.srs && w.srs.reps) || 0;
+      EL.App.openModal(`
+        <div class="stack">
+          <div class="row-between">
+            <h3 style="margin:0;">单词详情</h3>
+            <div class="row">
+              <button type="button" class="btn btn-sm btn-soft" id="btn-wb-modal-edit">编辑词条</button>
+              <button type="button" class="btn btn-sm btn-ghost" id="btn-wb-modal-close">关闭</button>
+            </div>
+          </div>
+          ${renderWordCard(w, { showActions: true })}
+          <div class="wb-detail-stats">
+            <span class="tag">巩固 ${reps} 次</span>
+            <span class="tag">答对 ${stats.correct || 0}</span>
+            <span class="tag ${(stats.wrong || 0) > 0 ? "tag-danger" : ""}">错 ${stats.wrong || 0}</span>
+            <span class="tag ${(stats.dictationWrong || 0) > 0 ? "tag-warn" : ""}">听写错 ${stats.dictationWrong || 0}</span>
+            <span class="tag">造句用过 ${stats.usedInSentence || 0}</span>
+          </div>
+        </div>
+      `);
+      const mr = document.getElementById("modal-root");
+      if (!mr) return;
+      bindCommonWordActions(mr);
+      const closeBtn = mr.querySelector("#btn-wb-modal-close");
+      if (closeBtn) closeBtn.addEventListener("click", () => EL.App.closeModal());
+      const editBtn = mr.querySelector("#btn-wb-modal-edit");
+      if (editBtn) editBtn.addEventListener("click", () => openWordbookDetailModal(w.key, true));
+      return;
+    }
+
+    const cefrOptions = ["", "A1", "A2", "B1", "B2", "C1", "C2"];
+    const collocStr = Array.isArray(w.collocations) ? w.collocations.join(", ") : "";
+    EL.App.openModal(`
+      <div class="stack">
+        <div class="row-between">
+          <h3 style="margin:0;">编辑词条</h3>
+          <div class="row">
+            <button type="button" class="btn btn-sm btn-ghost" id="btn-wb-edit-cancel">返回详情</button>
+            <button type="button" class="btn btn-sm btn-ghost" id="btn-wb-modal-close">关闭</button>
+          </div>
+        </div>
+        <form id="wb-edit-form" class="wb-edit-form">
+          <div class="wb-edit-grid">
+            <label class="field">
+              <span>英文单词 / 短语</span>
+              <input id="wb-edit-word" class="input" type="text" value="${EL.escapeHtml(w.word)}" required />
+            </label>
+            <label class="field">
+              <span>词性（如 v. / n. / phr.）</span>
+              <input id="wb-edit-pos" class="input" type="text" value="${EL.escapeHtml(w.pos || "")}" placeholder="如 v. / n. / adj." />
+            </label>
+          </div>
+
+          <label class="field">
+            <span>中文释义</span>
+            <input id="wb-edit-meaning" class="input" type="text" value="${EL.escapeHtml(w.meaning || "")}" placeholder="输入中文释义或笔记" />
+          </label>
+
+          <div class="wb-edit-grid">
+            <label class="field">
+              <span>CEFR 等级</span>
+              <select id="wb-edit-cefr" class="select">
+                ${cefrOptions
+                  .map(
+                    (lv) => `<option value="${lv}" ${(w.cefr || "") === lv ? "selected" : ""}>${lv || "未分级"}</option>`
+                  )
+                  .join("")}
+              </select>
+            </label>
+            <label class="field">
+              <span>学习状态</span>
+              <select id="wb-edit-status" class="select">
+                <option value="learning" ${w.status !== "mastered" ? "selected" : ""}>学习中</option>
+                <option value="mastered" ${w.status === "mastered" ? "selected" : ""}>已掌握（跳过复习）</option>
+              </select>
+            </label>
+          </div>
+
+          <label class="field">
+            <span>常用搭配（逗号分隔）</span>
+            <input id="wb-edit-collocations" class="input" type="text" value="${EL.escapeHtml(collocStr)}" placeholder="如 give up doing, never give up" />
+          </label>
+
+          <label class="field">
+            <span>英文例句</span>
+            <textarea id="wb-edit-example" class="textarea" rows="2" placeholder="可选例句">${EL.escapeHtml(w.example || "")}</textarea>
+          </label>
+
+          <label class="field">
+            <span>例句翻译</span>
+            <input id="wb-edit-example-zh" class="input" type="text" value="${EL.escapeHtml(w.exampleZh || "")}" placeholder="可选中文翻译" />
+          </label>
+
+          <label class="field">
+            <span>助记 / 考点笔记</span>
+            <textarea id="wb-edit-tip" class="textarea" rows="2" placeholder="如 [U] 不可数、+ doing、过去式 gave">${EL.escapeHtml(w.tip || "")}</textarea>
+          </label>
+
+          <div class="row-between" style="margin-top:4px;">
+            <span class="hint">修改拼写会自动迁移学习记录并清理旧词条</span>
+            <button type="submit" class="btn btn-primary" id="btn-wb-edit-save">保存修改</button>
+          </div>
+        </form>
+      </div>
+    `);
+
+    const mr = document.getElementById("modal-root");
+    if (!mr) return;
+    const closeBtn = mr.querySelector("#btn-wb-modal-close");
+    if (closeBtn) closeBtn.addEventListener("click", () => EL.App.closeModal());
+    const cancelBtn = mr.querySelector("#btn-wb-edit-cancel");
+    if (cancelBtn) cancelBtn.addEventListener("click", () => openWordbookDetailModal(w.key, false));
+
+    const form = mr.querySelector("#wb-edit-form");
+    if (form) {
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const getVal = (id) => {
+          const el = mr.querySelector(id);
+          return el ? String(el.value || "").trim() : "";
+        };
+        const newWord = getVal("#wb-edit-word");
+        if (!newWord || !/[a-zA-Z]/.test(newWord)) {
+          EL.App.toast("请输入有效的英文单词或短语", "warn");
+          return;
+        }
+        const newKey = newWord.toLowerCase();
+        const oldKey = w.key;
+        const collocations = getVal("#wb-edit-collocations")
+          .split(/[,，;；\n]+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const cefrVal = getVal("#wb-edit-cefr");
+        const statusVal = getVal("#wb-edit-status") === "mastered" ? "mastered" : "learning";
+        const payload = {
+          word: newWord,
+          ukIpa: w.ukIpa || "",
+          usIpa: w.usIpa || "",
+          pos: getVal("#wb-edit-pos"),
+          meaning: getVal("#wb-edit-meaning"),
+          collocations,
+          example: getVal("#wb-edit-example"),
+          exampleZh: getVal("#wb-edit-example-zh"),
+          tip: getVal("#wb-edit-tip"),
+          cefr: ["A1", "A2", "B1", "B2", "C1", "C2"].includes(cefrVal) ? cefrVal : "",
+          topic: w.topic || "手动录入",
+          source: w.source || "manual",
+          batchId: w.batchId || "",
+          status: statusVal,
+          learnedDate: w.learnedDate,
+          srs: Object.assign({}, w.srs || {}),
+          stats: Object.assign({}, w.stats || {}),
+          updatedAt: Date.now()
+        };
+
+        if (newKey !== oldKey) {
+          const conflict = EL.Store.getWord(newKey);
+          if (conflict) {
+            if (!window.confirm(`词库中已存在「${conflict.word}」，保存将覆盖更新并删除旧词条「${w.word}」，确定继续吗？`)) {
+              return;
+            }
+          }
+          await EL.Store.upsertWord(payload, { deferSave: true });
+          await EL.Store.deleteWord(oldKey);
+        } else {
+          await EL.Store.upsertWord(payload);
+        }
+
+        EL.App.toast("已保存词条修改", "success");
+        renderCurrent();
+        openWordbookDetailModal(newKey, false);
+      });
+    }
+  }
+
   function renderWordbookListHtml(filtered) {
     if (!filtered.length) return `<div class="empty-state" style="padding:24px 12px;">没有匹配的单词记录。</div>`;
     const { pageItems } = getWordbookPageSlice(filtered);
@@ -3002,7 +3718,7 @@
         const posText = w.pos ? `${EL.escapeHtml(w.pos)} ` : "";
         return `
           <div class="wb-row">
-            <div class="wb-row-main">
+            <div class="wb-row-main is-clickable" data-wb-open="${EL.escapeHtml(w.key)}" role="button" tabindex="0" title="点击查看完整词卡与编辑">
               <strong class="wb-term">${EL.escapeHtml(w.word)}</strong>
               ${w.cefr ? `<span class="cefr-badge">${EL.escapeHtml(w.cefr)}</span>` : ""}
               <span class="wb-meaning">${posText}${EL.escapeHtml(w.meaning)}</span>
@@ -3011,6 +3727,7 @@
               <span class="tag wb-status-tag">${w.status === "mastered" ? "已掌握" : `巩固 ${reps}`}</span>
               ${wrongs > 0 ? `<span class="tag tag-danger wb-status-tag">错 ${wrongs}</span>` : ""}
               ${renderAudioButtons(w.word)}
+              <button type="button" class="btn btn-sm btn-ghost" data-wb-edit="${EL.escapeHtml(w.key)}">编辑</button>
               <button type="button" class="btn btn-sm btn-soft" data-send-sentence="${EL.escapeHtml(w.key)}">造句</button>
               <button type="button" class="btn btn-sm btn-ghost" data-del-word="${EL.escapeHtml(w.key)}">删除</button>
             </div>
@@ -3040,7 +3757,7 @@
       <div class="card">
         <div class="stack">
           <div class="row-between">
-            <input id="wb-search" class="input" type="search" placeholder="搜索英文单词、中文释义或主题..." value="${EL.escapeHtml(wbSearch)}" style="flex:1;min-width:200px;" />
+            <input id="wb-search" class="input" type="search" placeholder="搜索单词或释义" value="${EL.escapeHtml(wbSearch)}" style="flex:1;min-width:150px;" />
             <span class="hint" id="wb-count">共 ${filtered.length} / ${total} 词</span>
           </div>
           <div class="chip-list">
@@ -3741,12 +4458,38 @@
           if (found.auditStatus === "unreadable" && e.target.value.trim()) {
             found.checked = true;
           }
-          const confirmBtn = rootEl.querySelector("#btn-scan-confirm");
-          if (confirmBtn) {
-            const cnt = scanItems.filter((it) => it.checked && String(it.word || "").trim()).length;
-            confirmBtn.disabled = cnt === 0 || cnt > PHOTO_MAX_WORDS;
-          }
+          const cnt = scanItems.filter((it) => it.checked && String(it.word || "").trim()).length;
+          const isDis = cnt === 0 || cnt > PHOTO_MAX_WORDS;
+          ["#btn-scan-confirm", "#btn-scan-save-flashcard", "#btn-scan-save-dictation"].forEach((sel) => {
+            const btn = rootEl.querySelector(sel);
+            if (btn) btn.disabled = isDis;
+          });
         }
+      });
+    });
+
+    rootEl.querySelectorAll("[data-scan-pos]").forEach((inp) => {
+      inp.addEventListener("input", (e) => {
+        const id = inp.getAttribute("data-scan-pos");
+        const found = scanItems.find((it) => it.id === id);
+        if (found) {
+          found.pos = e.target.value;
+          found.auditDirty = true;
+        }
+      });
+    });
+
+    rootEl.querySelectorAll("[data-scan-speak]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.getAttribute("data-scan-speak");
+        const found = scanItems.find((it) => it.id === id);
+        const w = found ? String(found.word || "").trim() : "";
+        if (!w) {
+          EL.App.toast("请先填写英文单词再试听", "warn");
+          return;
+        }
+        const clear = markPlayingBtn(btn);
+        EL.Speech.speakWord(w, null, clear);
       });
     });
 
@@ -3792,8 +4535,10 @@
     if (scanAddBtn) {
       scanAddBtn.addEventListener("click", () => {
         const wEl = rootEl.querySelector("#scan-add-word");
+        const pEl = rootEl.querySelector("#scan-add-pos");
         const mEl = rootEl.querySelector("#scan-add-meaning");
         const w = wEl ? wEl.value.trim() : "";
+        const p = pEl ? pEl.value.trim() : "";
         const m = mEl ? mEl.value.trim() : "";
         if (!w || !/[a-zA-Z]/.test(w)) {
           EL.App.toast("请输入有效的英文单词", "warn");
@@ -3808,7 +4553,7 @@
             id: "sc_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
             word: w,
             rawWord: w,
-            pos: "",
+            pos: p,
             meaning: m,
             checked: true,
             auditStatus: "pending",
@@ -3822,6 +4567,16 @@
     const scanConfirmBtn = rootEl.querySelector("#btn-scan-confirm");
     if (scanConfirmBtn) {
       scanConfirmBtn.addEventListener("click", confirmScanAndGenerateArticles);
+    }
+
+    const scanDirectFcBtn = rootEl.querySelector("#btn-scan-save-flashcard");
+    if (scanDirectFcBtn) {
+      scanDirectFcBtn.addEventListener("click", () => confirmScanDirect("flashcard"));
+    }
+
+    const scanDirectDictBtn = rootEl.querySelector("#btn-scan-save-dictation");
+    if (scanDirectDictBtn) {
+      scanDirectDictBtn.addEventListener("click", () => confirmScanDirect("dictation"));
     }
 
     const startReviewDueBtn = rootEl.querySelector("#btn-start-review-due");
@@ -3944,6 +4699,18 @@
         dictPool = btn.getAttribute("data-dict-pool");
         buildDictationQueue();
         renderCurrent();
+        autoSpeakDictationWordIfAudio();
+      });
+    });
+
+    rootEl.querySelectorAll("[data-dict-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextMode = btn.getAttribute("data-dict-mode") === "meaning" ? "meaning" : "audio";
+        if (nextMode === dictMode) return;
+        dictMode = nextMode;
+        if (dictMode === "meaning") EL.Speech.stop();
+        renderCurrent();
+        if (dictMode === "audio") autoSpeakDictationWordIfAudio();
       });
     });
 
@@ -3982,7 +4749,7 @@
         const typed = input ? input.value.trim() : "";
         const w = EL.Store.getWord(dictQueue[dictIndex]);
         if (!w || !typed) {
-          EL.App.toast("请先输入听到的单词", "warn");
+          EL.App.toast("请先输入拼写结果", "warn");
           return;
         }
         const diff = EL.Adaptive.computeSpellingDiff(typed, w.word);
@@ -3990,21 +4757,62 @@
           isDictation: true,
           typed
         });
-        dictSubmitted = { diff, result, typed };
+        if (!dictRecords[w.key]) {
+          dictRecords[w.key] = { attempts: 0, wrongCount: 0, firstTryCorrect: false, passed: false };
+        }
+        const rec = dictRecords[w.key];
+        rec.attempts += 1;
+        if (rec.attempts === 1) {
+          rec.firstTryCorrect = Boolean(diff.exact);
+        }
+        let requeued = false;
+        if (diff.exact) {
+          rec.passed = true;
+        } else {
+          rec.wrongCount += 1;
+          const upcoming = dictQueue.slice(dictIndex + 1);
+          if (upcoming.indexOf(w.key) === -1) {
+            dictQueue.push(w.key);
+            requeued = true;
+          }
+        }
+        dictSubmitted = { diff, result, typed, requeued };
         EL.App.updateChrome();
         renderCurrent();
       });
     }
 
-    const dictNextBtn = rootEl.querySelector("#btn-dict-next");
-    if (dictNextBtn) {
-      dictNextBtn.addEventListener("click", () => {
-        dictIndex += 1;
-        dictHintVisible = false;
+    const dictRetryNowBtn = rootEl.querySelector("#btn-dict-retry-now");
+    if (dictRetryNowBtn) {
+      dictRetryNowBtn.addEventListener("click", () => {
+        const curKey = dictQueue[dictIndex];
+        if (curKey) {
+          const dupOffset = dictQueue.slice(dictIndex + 1).lastIndexOf(curKey);
+          if (dupOffset !== -1) {
+            dictQueue.splice(dictIndex + 1 + dupOffset, 1);
+          }
+        }
         dictSubmitted = null;
         renderCurrent();
-        const w = EL.Store.getWord(dictQueue[dictIndex]);
-        if (w) EL.Speech.speakWord(w.word);
+        autoSpeakDictationWordIfAudio();
+      });
+    }
+
+    const dictNextBtn = rootEl.querySelector("#btn-dict-next");
+    if (dictNextBtn) {
+      dictNextBtn.addEventListener("click", advanceDictation);
+    }
+
+    const dictRetryMissedBtn = rootEl.querySelector("#btn-dict-retry-missed");
+    if (dictRetryMissedBtn) {
+      dictRetryMissedBtn.addEventListener("click", () => {
+        const missedKeys = Object.keys(dictRecords).filter(
+          (k) => dictRecords[k] && dictRecords[k].wrongCount > 0 && EL.Store.getWord(k)
+        );
+        if (!missedKeys.length) return;
+        buildDictationQueue(missedKeys);
+        renderCurrent();
+        autoSpeakDictationWordIfAudio();
       });
     }
 
@@ -4013,6 +4821,17 @@
       dictRestartBtn.addEventListener("click", () => {
         buildDictationQueue();
         renderCurrent();
+        autoSpeakDictationWordIfAudio();
+      });
+    }
+
+    const dictToSentBtn = rootEl.querySelector("#btn-dict-to-sentence");
+    if (dictToSentBtn) {
+      dictToSentBtn.addEventListener("click", () => {
+        const keys = Object.keys(dictRecords);
+        const missed = keys.filter((k) => dictRecords[k] && dictRecords[k].wrongCount > 0);
+        const pick = (missed.length ? missed : keys).slice(0, 3);
+        EL.Sentence.launchWithWords(pick);
       });
     }
 
@@ -4298,6 +5117,25 @@
       const listEl = rootEl.querySelector("#wb-list");
       if (!listEl) return;
       if (withCommon) bindCommonWordActions(listEl);
+      listEl.querySelectorAll("[data-wb-open]").forEach((rowMain) => {
+        rowMain.addEventListener("click", () => {
+          const key = rowMain.getAttribute("data-wb-open");
+          if (key) openWordbookDetailModal(key, false);
+        });
+        rowMain.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            const key = rowMain.getAttribute("data-wb-open");
+            if (key) openWordbookDetailModal(key, false);
+          }
+        });
+      });
+      listEl.querySelectorAll("[data-wb-edit]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const key = btn.getAttribute("data-wb-edit");
+          if (key) openWordbookDetailModal(key, true);
+        });
+      });
       listEl.querySelectorAll("[data-del-word]").forEach((btn) => {
         btn.addEventListener("click", async () => {
           if (!window.confirm("确定从词库删除这个单词吗？")) return;
@@ -4370,6 +5208,7 @@
       if (initialSubTab) activeSubTab = initialSubTab;
       if (activeSubTab === "dictation" && !dictQueue.length) buildDictationQueue();
       renderCurrent();
+      if (initialSubTab === "dictation") autoSpeakDictationWordIfAudio();
     },
 
     openSubTab(tab) {
@@ -4386,6 +5225,7 @@
         ensureArticleWordSelection();
       }
       renderCurrent();
+      if (activeSubTab === "dictation") autoSpeakDictationWordIfAudio();
     },
 
     onLeave() {
