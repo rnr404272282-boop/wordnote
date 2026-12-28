@@ -21,7 +21,7 @@
     settings: "设置"
   };
 
-  const APP_VERSION = "v1.4.2";
+  const APP_VERSION = "v1.4.3";
   const APP_RELEASE_DATE = "2026-12-28";
 
   function formatSyncTime(ts) {
@@ -393,6 +393,7 @@
           <div class="row">
             <button type="button" class="btn btn-sm btn-ghost" id="btn-test-us">试听美音 (schedule)</button>
             <button type="button" class="btn btn-sm btn-ghost" id="btn-test-uk">试听英音 (schedule)</button>
+            <button type="button" class="btn btn-sm btn-soft" id="btn-test-sentence">试听例句</button>
           </div>
 
           <div class="hint">
@@ -659,6 +660,9 @@
 
     container.querySelector("#btn-test-us").addEventListener("click", () => EL.Speech.speakWord("schedule", "en-US"));
     container.querySelector("#btn-test-uk").addEventListener("click", () => EL.Speech.speakWord("schedule", "en-GB"));
+    container.querySelector("#btn-test-sentence").addEventListener("click", () => {
+      EL.Speech.speakText("Let's check if English sentence reading sounds clear and natural.");
+    });
 
     container.querySelector("#btn-apply-cefr").addEventListener("click", async () => {
       const lv = container.querySelector("#set-cefr-seed").value;

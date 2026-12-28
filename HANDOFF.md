@@ -7,16 +7,16 @@
 
 ## 一、当前总览
 
-- **当前所处阶段**：`v1.4.2 教师实测 Batch 1 高收益速修完成` — **已通过全量 12 套自动化测试与三视口真实浏览器复测**
+- **当前所处阶段**：`v1.4.3 例句/短文朗读语音选错与卡死紧急修复完成` — **已通过全量 13 套自动化测试与双视口真实浏览器复测**
 - **下一阶段目标**：`v1.5.0`（教师实测 Batch 2：`FB-03/07/09/10/11/14/15/16` — 初中学段模式与教学闭环升级；用户已预确认 `settings.learnerStage` 默认 `"adult"` 并在设置页顶部醒目提供学段切换）
 - **版本与回滚基线**：
   - 远端仓库：`https://github.com/rnr404272282-boop/wordnote.git` · 外网 Pages：`https://rnr404272282-boop.github.io/wordnote/`（每次更新提交打标后须执行 `git push origin main --tags`，见 `AGENTS.md` 规则 8）。
-  - 分支 `main`，最新可回滚基线标签：`v1.4.2`（历史里程碑：`baseline-phase1-audit-fix1`、`baseline-phase1-polish`、`baseline-phase1-copy`、`v1.0.3`、`v1.1.0`、`v1.2.0`、`v1.2.1`、`v1.3.0`、`v1.3.1`、`v1.3.2`、`v1.3.3`、`v1.3.4`、`v1.3.5`、`v1.4.0`、`v1.4.1`）。
+  - 分支 `main`，最新可回滚基线标签：`v1.4.3`（历史里程碑：`baseline-phase1-audit-fix1`、`baseline-phase1-polish`、`baseline-phase1-copy`、`v1.0.3`、`v1.1.0`、`v1.2.0`、`v1.2.1`、`v1.3.0`、`v1.3.1`、`v1.3.2`、`v1.3.3`、`v1.3.4`、`v1.3.5`、`v1.4.0`、`v1.4.1`、`v1.4.2`）。
   - 随时可执行以下命令回滚或比对差异：
     ```powershell
     git log --oneline -n 20
-    git diff v1.4.1..v1.4.2 --stat
-    git checkout v1.4.2
+    git diff v1.4.2..v1.4.3 --stat
+    git checkout v1.4.3
     ```
 
 ---
@@ -743,6 +743,33 @@
   - `errorCount: 0`；设置页「关于」显示 `v1.4.2 · 2026-12-28`；桌面侧栏 `#sb-vocab-cefr` / `#sb-grammar-cefr` / `#sb-output-cefr` 均随校准同步为 `B1`；
   - 实测粘贴样本 A 6 行解析出全部 6 词（含 `v.`/`n.` 与完整中文逗号括号及 4 词短语 `get on well with`）、直接入库去听写切换静音模式无前导点且显示 `短语 · 共 3 词`、拼错后隐藏「已认识（跳过）」、词库点行弹窗无假 `B1` 且编辑保存生效；
   - 桌面 `1265/1280`、平板 `753/768`、手机 `390/390`（词库、听写、确认页）均零横向溢出，已截图人工复核。
+
+---
+
+## 二十三、阶段交接记录：v1.4.3 例句与短文朗读外语误选及卡死修复（2026-12-28 · 模型：Gemini 4 Helium）
+
+### [规则 3 · 范围锁定]
+- **本次修改文件清单（精准热修，零契约/Schema 变更）**：
+  - `DESIGN_AND_TECH_SPEC.md`、`index.html`、`js/speech.js`、`js/modules/vocab.js`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md`
+- **未触碰文件**：`AGENTS.md`、`manifest.json`、`css/style.css`、`js/store.js`、`js/adaptive.js`、`js/llm.js`、`js/modules/grammar.js`、`js/modules/sentence.js`、`sync-worker/*`。
+
+### [规则 5 · 交接状态与基线]
+- **可回滚基线**：分支 `main`，标签 `v1.4.3`（上一基线 `v1.4.2` / `ff30f1a`）。
+- **根因与完成项**：
+  1. `js/speech.js` `scoreEnglishVoice` 增加 `/^en(?:-|$)/` 硬性过滤，彻底拦截 `es-US`、`ru-RU`（`Russian` 含 `us`）、`uk-UA`（`Ukrainian` 含 `uk`）、`de-AT`（`Austrian`）、`eu-ES`（`Euskara`）等非英语语音误匹配，并屏蔽 Apple `Albert/Bad News/Bahh/Bubbles/Zarvox` 等特效语音；本地英语语音优先于远端在线语音；
+  2. `js/speech.js` `speakTTSChunks` 增加 `activeUtterance` 模块级防 GC 引用、消除双重 `cancel()`、打断播报时等待 `60ms` 再 `speak()`（防 Chromium/WebKit 吞音）、自动 `resume()` 解冻 `paused`、`<=120` 字断句防 15s 截断、3.2s 启动看门狗与最多 2 次备用英文语音重试及显式失败提示；
+  3. `js/modules/vocab.js` 修复 `#btn-read-article` 状态同步（校验 `isReadingArticle && EL.Speech.isSpeaking()` 并原地切换按钮文案，被点词/例句打断时即时复位）；
+  4. `js/app.js` 设置页新增 `#btn-test-sentence`「试听例句」按钮并展示语音「本地/在线」标签；`APP_VERSION = "v1.4.3"`，`index.html` 升至 `?v=1.4.3`。
+- **下一批次**：教师实测 Batch 2（`v1.5.0`）。
+- **已知风险**：若用户操作系统本身完全未安装任何英文 TTS 语音包且浏览器离线，页面会显式提示「未检测到系统英文语音包，建议在系统设置添加英语语音或使用 Edge 浏览器」（不再默默用俄语/乌克兰语/搞怪音乱读或卡死）。
+
+### [规则 7 · 验收留证]
+- **静态语法与表情扫描**：`node --check` 全部 8 个 JS 文件通过；全量 8 个 JS 均为 `ALL_8_JS_NO_EMOJI_OK`。
+- **自动化回归测试（13 套全通过，退出码 `0`）**：
+  - 新增 `verify_speech_fix.js` → `ALL_SPEECH_FIX_ASSERTIONS_PASSED`（覆盖外语误匹配拦截、Apple 特效音屏蔽、本地优先/Edge 英文优先、中断防吞音与 `paused` 恢复、失败备用语音重试与显式 Toast、`<=120` 字符安全分块）；
+  - 其余 12 套（`verify_teacher_batch1.js`、`verify_contracts.js`、`verify_unit.js`、`verify_blockers.js`、`verify_sync.js`、`verify_flashcard.js`、`verify_anti_inflation.js`、`verify_photo_vocab.js`、`verify_word_audit.js`、`verify_article_lookup.js`、`verify_grammar.js`、`verify_worker.mjs`）全部通过。
+- **双视口真实 Chrome CDP 验收（`1280×800` / `390×844`）**：`errorCount: 0`，设置页 `v1.4.3` 与 `#btn-test-sentence` 正常，短文 `朗读全文 ↔ 停止朗读` 原地切换与外部打断后再次点击立即播报均通过，桌面与手机均零溢出。
+
 
 
 

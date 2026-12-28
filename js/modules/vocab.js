@@ -4170,9 +4170,20 @@
     runLookup();
   }
 
+  function syncReadArticleButton() {
+    if (!rootEl) return;
+    const btn = rootEl.querySelector("#btn-read-article");
+    if (!btn) return;
+    btn.innerHTML = isReadingArticle ? "停止朗读" : `${ICON_SPEAKER} 朗读全文`;
+  }
+
   function bindCommonWordActions(scope) {
     scope.querySelectorAll("[data-speak-word]").forEach((btn) => {
       btn.addEventListener("click", () => {
+        if (isReadingArticle) {
+          isReadingArticle = false;
+          syncReadArticleButton();
+        }
         const w = btn.getAttribute("data-speak-word");
         const acc = btn.getAttribute("data-accent");
         const clear = markPlayingBtn(btn);
@@ -4182,6 +4193,10 @@
 
     scope.querySelectorAll("[data-speak-text]").forEach((btn) => {
       btn.addEventListener("click", () => {
+        if (isReadingArticle) {
+          isReadingArticle = false;
+          syncReadArticleButton();
+        }
         const clear = markPlayingBtn(btn);
         EL.Speech.speakText(btn.getAttribute("data-speak-text"), null, clear);
       });
@@ -5047,19 +5062,19 @@
     const readArtBtn = rootEl.querySelector("#btn-read-article");
     if (readArtBtn) {
       readArtBtn.addEventListener("click", () => {
-        if (isReadingArticle) {
+        if (isReadingArticle && EL.Speech.isSpeaking()) {
           EL.Speech.stop();
           isReadingArticle = false;
-          renderCurrent();
+          syncReadArticleButton();
           return;
         }
         const current = getActiveArticle();
         if (!current) return;
         isReadingArticle = true;
-        renderCurrent();
+        syncReadArticleButton();
         EL.Speech.speakText(current.content, null, () => {
           isReadingArticle = false;
-          if (activeSubTab === "article") renderCurrent();
+          if (activeSubTab === "article") syncReadArticleButton();
         });
       });
     }
