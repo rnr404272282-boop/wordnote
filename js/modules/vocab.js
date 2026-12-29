@@ -815,13 +815,78 @@
     `;
   }
 
+  function renderIpaLineHtml(usIpa, ukIpa, cls) {
+    const us = String(usIpa || "").trim();
+    const uk = String(ukIpa || "").trim();
+    const parts = [];
+    if (us) parts.push(`US ${EL.escapeHtml(us)}`);
+    if (uk) parts.push(`UK ${EL.escapeHtml(uk)}`);
+    if (!parts.length) return "";
+    return `<div class="${cls || "word-ipa"}">${parts.join(" &nbsp;·&nbsp; ")}</div>`;
+  }
+
+  function openConfirmModal(opts) {
+    const cfg = opts || {};
+    const title = String(cfg.title || "请确认");
+    const message = String(cfg.message || "");
+    const confirmText = String(cfg.confirmText || "确认");
+    const cancelText = String(cfg.cancelText || "取消");
+    const btnCls = cfg.danger ? "btn btn-danger" : "btn btn-primary";
+    EL.App.openModal(`
+      <div class="stack confirm-modal-body">
+        <div class="row-between">
+          <h3 style="margin:0;">${EL.escapeHtml(title)}</h3>
+          <button type="button" class="btn btn-sm btn-ghost" id="btn-confirm-close" aria-label="关闭">×</button>
+        </div>
+        <p class="confirm-modal-msg">${EL.escapeHtml(message)}</p>
+        <div class="row confirm-modal-actions">
+          <button type="button" class="btn btn-ghost" id="btn-confirm-cancel">${EL.escapeHtml(cancelText)}</button>
+          <button type="button" class="${btnCls}" id="btn-confirm-ok">${EL.escapeHtml(confirmText)}</button>
+        </div>
+      </div>
+    `);
+    const mr = document.getElementById("modal-root");
+    if (!mr) return;
+    const cancel = () => {
+      EL.App.closeModal();
+      if (typeof cfg.onCancel === "function") cfg.onCancel();
+    };
+    const closeBtn = mr.querySelector("#btn-confirm-close");
+    const cancelBtn = mr.querySelector("#btn-confirm-cancel");
+    const okBtn = mr.querySelector("#btn-confirm-ok");
+    if (closeBtn) closeBtn.addEventListener("click", cancel);
+    if (cancelBtn) cancelBtn.addEventListener("click", cancel);
+    if (okBtn) {
+      okBtn.addEventListener("click", () => {
+        EL.App.closeModal();
+        if (typeof cfg.onConfirm === "function") cfg.onConfirm();
+      });
+      okBtn.focus();
+    }
+  }
+
+  function emitSubTabSync() {
+    if (typeof window !== "undefined" && typeof window.dispatchEvent === "function" && typeof CustomEvent === "function") {
+      try {
+        window.dispatchEvent(new CustomEvent("wordnote:subtab", { detail: { subtab: activeSubTab } }));
+      } catch (_) {}
+    }
+  }
+
   function renderWordCard(w, opts) {
     const options = opts || {};
     const isMastered = w.status === "mastered";
     const collocs = (w.collocations || [])
+      .map((c) => String(c || "").trim())
+      .filter(Boolean)
       .map((c) => `<span class="tag">${EL.escapeHtml(c)}</span>`)
       .join("");
     const hideMastered = Boolean(options.hideMastered);
+    const meaningText = String(w.meaning || "").trim();
+    const exampleText = String(w.example || "").trim();
+    const exampleZhText = String(w.exampleZh || "").trim();
+    const tipText = String(w.tip || "").trim();
+    const ipaHtml = renderIpaLineHtml(w.usIpa, w.ukIpa, "word-ipa");
 
     return `
       <div class="word-card">
@@ -834,27 +899,25 @@
           ${renderAudioButtons(w.word)}
         </div>
 
-        <div class="word-ipa">
-          US ${EL.escapeHtml(w.usIpa || "-")} &nbsp;·&nbsp; UK ${EL.escapeHtml(w.ukIpa || "-")}
-        </div>
+        ${ipaHtml}
 
-        <div><strong>释义：</strong>${EL.escapeHtml(w.meaning || "待补全释义")}</div>
+        ${meaningText ? `<div><strong>释义：</strong>${EL.escapeHtml(meaningText)}</div>` : ""}
 
         ${collocs ? `<div class="chip-list">${collocs}</div>` : ""}
 
         ${
-          w.example
+          exampleText
             ? `<div class="example-box">
                 <div class="row-between">
-                  <span>${EL.escapeHtml(w.example)}</span>
-                  <button type="button" class="audio-btn" data-speak-text="${EL.escapeHtml(w.example)}">${ICON_SPEAKER} 读例句</button>
+                  <span>${EL.escapeHtml(exampleText)}</span>
+                  <button type="button" class="audio-btn" data-speak-text="${EL.escapeHtml(exampleText)}">${ICON_SPEAKER} 读例句</button>
                 </div>
-                ${w.exampleZh ? `<div class="hint" style="margin-top:4px;">${EL.escapeHtml(w.exampleZh)}</div>` : ""}
+                ${exampleZhText ? `<div class="hint" style="margin-top:4px;">${EL.escapeHtml(exampleZhText)}</div>` : ""}
               </div>`
             : ""
         }
 
-        ${w.tip ? `<div class="hint">助记：${EL.escapeHtml(w.tip)}</div>` : ""}
+        ${tipText ? `<div class="hint">助记：${EL.escapeHtml(tipText)}</div>` : ""}
 
         ${
           options.showActions !== false
@@ -1613,28 +1676,8 @@
     await settleSession(session, false);
   }
 
-  async function settleSession(session, isEarly) {
+  async function executeSettleSession(session, answeredKeys) {
     if (!session || isSettlingSession || session.settledSummary) return;
-    const answeredKeys = Object.keys(session.records || {}).filter((k) => {
-      const r = session.records[k];
-      return r && r.attempts > 0;
-    });
-
-    if (isEarly) {
-      if (!answeredKeys.length) {
-        if (!window.confirm("本轮还没有作答，确定退出吗？")) return;
-        activeSessionRunId += 1;
-        activeSession = null;
-        clearSavedSession();
-        renderCurrent();
-        return;
-      }
-      const stillPending = session.queue.length > 0 || session.loadingBatch || session.words.length < session.targetCount;
-      if (stillPending) {
-        if (!window.confirm(`已完成 ${answeredKeys.length} 词，确定现在提前结算成绩并结束本轮吗？`)) return;
-      }
-    }
-
     isSettlingSession = true;
     activeSessionRunId += 1; // Stop any in-flight background batch fetches
     session.loadingBatch = false;
@@ -1737,6 +1780,47 @@
       isSettlingSession = false;
       renderCurrent();
     }
+  }
+
+  async function settleSession(session, isEarly) {
+    if (!session || isSettlingSession || session.settledSummary) return;
+    const answeredKeys = Object.keys(session.records || {}).filter((k) => {
+      const r = session.records[k];
+      return r && r.attempts > 0;
+    });
+
+    if (isEarly) {
+      if (!answeredKeys.length) {
+        openConfirmModal({
+          title: "退出本轮练习",
+          message: "本轮还没有作答，确定退出吗？",
+          confirmText: "确定退出",
+          cancelText: "继续练习",
+          onConfirm: () => {
+            activeSessionRunId += 1;
+            activeSession = null;
+            clearSavedSession();
+            renderCurrent();
+          }
+        });
+        return;
+      }
+      const stillPending = session.queue.length > 0 || session.loadingBatch || session.words.length < session.targetCount;
+      if (stillPending) {
+        openConfirmModal({
+          title: "提前结算本轮",
+          message: `已完成 ${answeredKeys.length} 词，确定现在提前结算成绩并结束本轮吗？`,
+          confirmText: "提前结算",
+          cancelText: "继续答题",
+          onConfirm: () => {
+            executeSettleSession(session, answeredKeys);
+          }
+        });
+        return;
+      }
+    }
+
+    await executeSettleSession(session, answeredKeys);
   }
 
   function renderSessionSummary(summary) {
@@ -1945,13 +2029,15 @@
         </div>`
       : "";
 
+    const fcIpaHtml = renderIpaLineHtml(w.usIpa, w.ukIpa, "fc-ipa");
+
     return `
       <div class="card fc-card">
         ${topBar}
         <div class="fc-hero">
           ${!session.revealed && statusTag ? `<div style="margin-bottom:6px;">${statusTag}</div>` : ""}
           <div class="fc-word">${EL.escapeHtml(w.word)}</div>
-          <div class="fc-ipa">US ${EL.escapeHtml(w.usIpa || "-")} · UK ${EL.escapeHtml(w.ukIpa || "-")}</div>
+          ${fcIpaHtml}
           <div class="fc-audio-row">${renderAudioButtons(w.word)}</div>
         </div>
         ${bodyHtml}
@@ -3826,6 +3912,7 @@
     `;
 
     bindEvents();
+    emitSubTabSync();
   }
 
   function openArticleWordPicker() {
@@ -3951,7 +4038,7 @@
           </div>
           ${renderAudioButtons(titleWord)}
         </div>
-        ${entry.usIpa || entry.ukIpa ? `<div class="word-ipa">US ${EL.escapeHtml(entry.usIpa || "-")} &nbsp;·&nbsp; UK ${EL.escapeHtml(entry.ukIpa || "-")}</div>` : ""}
+        ${renderIpaLineHtml(entry.usIpa, entry.ukIpa, "word-ipa")}
         ${entry.contextMeaning ? `<div class="popup-context-meaning"><strong>本句中：</strong>${EL.escapeHtml(entry.contextMeaning)}</div>` : ""}
         <div><strong>常用释义：</strong>${EL.escapeHtml(entry.meaning)}</div>
         ${collocs ? `<div class="chip-list">${collocs}</div>` : ""}
@@ -4722,8 +4809,20 @@
       btn.addEventListener("click", () => {
         const nextMode = btn.getAttribute("data-dict-mode") === "meaning" ? "meaning" : "audio";
         if (nextMode === dictMode) return;
+        // Reset current item feedback/input cleanly when switching dictation mode
+        if (dictSubmitted && !dictSubmitted.diff.exact && dictSubmitted.requeued) {
+          const curKey = dictQueue[dictIndex];
+          if (curKey) {
+            const dupOffset = dictQueue.slice(dictIndex + 1).lastIndexOf(curKey);
+            if (dupOffset !== -1) {
+              dictQueue.splice(dictIndex + 1 + dupOffset, 1);
+            }
+          }
+        }
         dictMode = nextMode;
-        if (dictMode === "meaning") EL.Speech.stop();
+        dictSubmitted = null;
+        dictHintVisible = false;
+        EL.Speech.stop();
         renderCurrent();
         if (dictMode === "audio") autoSpeakDictationWordIfAudio();
       });

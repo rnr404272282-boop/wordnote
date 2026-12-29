@@ -9,7 +9,8 @@
 
 | 版本 | 日期 | Git 标签 | 关联提交 | Schema | 核心主题 |
 | :--- | :--- | :--- | :--- | :---: | :--- |
-| **v1.4.3** | 2026-12-28 | `v1.4.3` | 本次提交 | `v1` | 修复例句与短文朗读误选外语/搞怪语音及二次点击卡死无响应（严格英语过滤、屏蔽特效音、防 GC 丢回调、消除同步 cancel+speak 吞音与看门狗自动恢复） |
+| **v1.4.4** | 2026-12-29 | `v1.4.4` | 本次提交 | `v1` | Batch A 低风险速修（听写切模式清反馈、词卡空字段与单侧音标折叠、1:1 Hash 路由、提前结算自定义弹窗、设置页 `<details>` 说人话、首次三步新手引导） |
+| **v1.4.3** | 2026-12-28 | `v1.4.3` | `9003aa6` | `v1` | 修复例句与短文朗读误选外语/搞怪语音及二次点击卡死无响应（严格英语过滤、屏蔽特效音、防 GC 丢回调、消除同步 cancel+speak 吞音与看门狗自动恢复） |
 | **v1.4.2** | 2026-12-28 | `v1.4.2` | `ff30f1a` | `v1` | 教师实测 Batch 1 高收益速修（9 项 `FB-01/02/04/05/06/08/12/13/17`：课本贴词格式解析、确认页词性/试听、词库详情与编辑、不规则/短语动词高亮、听写静音/回炉/结算、直接入库去闪卡/听写、侧栏语法等级、短语发音与手机搜索框优化） |
 | **v1.4.1** | 2026-12-24 | `v1.4.1` | `b134e8e` | `v1` | 修复 `v1.4.0` 审计阻断项 1–7 与非阻断项 1–5（异步切页守卫、并发切文、清库残留、原句词边界校验、防原型污染、卡片对齐与文档同步） |
 | **v1.4.0** | 2026-12-24 | `v1.4.0` | `a00b91b` | `v1` | Phase 2 实用语法模块（`EL.Grammar`、文中抽真句+原句硬校验、18 项常用语法地图、讲义/中式对比/3 题微测验、双目标造句、5 项底栏与 `grammarProgress` 同步） |
@@ -30,10 +31,10 @@
 **常用版本比对与回滚命令**：
 ```powershell
 # 查看各里程碑差异摘要
-git diff baseline-phase1-audit-fix1..v1.4.3 --stat
+git diff baseline-phase1-audit-fix1..v1.4.4 --stat
 
 # 切换到指定历史基线查看或回滚
-git checkout v1.4.3
+git checkout v1.4.4
 ```
 
 ---
@@ -42,6 +43,24 @@ git checkout v1.4.3
 
 - **Phase 2**：实用语法模块（`EL.Grammar`）、词+语法双目标造句联动、网页原生 `SpeechRecognition` 语音输入、短文阅读理解题。
 - **Phase 3**：基于 GitHub Gist 的免费跨端云同步（替换 `EL.Store.SyncAdapter` 占位）、Service Worker 离线缓存完善、成长趋势可视化。
+
+---
+
+## [v1.4.4] - 2026-12-29 · `v1.4.4`
+
+> **定位**：Batch A 低风险体验速修（6 项），保留 `v1.4.3` `speech.js` 朗读热修与 `parsePastedWordText`；零 `Schema v1` 与 `EL.*` 公开导出签名变更。
+
+### 修复与新增
+- **听写模式切换状态重置**（`js/modules/vocab.js`）：切换「听音拼写 / 看义默写（静音）」时立即退出反馈态（重置 `dictSubmitted`、`dictHintVisible`、撤销未消费的末尾回炉重复项、清空并恢复可编辑输入框）。
+- **词卡空字段与单侧音标折叠**（`js/modules/vocab.js`）：`renderWordCard`、`renderFlashcardView` 与 `renderLookupCardBody` 统一使用 `renderIpaLineHtml`——双侧音标为空时隐藏整行，单侧有值时仅显示有值侧（不再出现 `US - · UK -`）；搭配、例句、翻译、助记等空字段一律折叠。
+- **全模块 1:1 Hash 路由**（`js/app.js`、`js/modules/vocab.js`）：明确映射 `#/today`（今日）、`#/learn`（学新词）、`#/words`（词库）、`#/review`（复习）、`#/dictation`（听写）、`#/article`（短文）、`#/grammar`（语法）、`#/sentence`（造句）、`#/settings`（设置）；支持刷新停留在当前模块、浏览器前进/后退与直接访问任意路由不空白。
+- **提前结算自定义确认弹窗**（`js/modules/vocab.js`、`css/style.css`）：作为模块内部 `openConfirmModal` 复用 `EL.App.openModal`（`role="dialog"`）替换原生 `window.confirm()`，保持 `EL.App` 导出冻结。
+- **设置页说人话与折叠**（`js/app.js`、`css/style.css`）：将识图独立模型、Cloudflare Worker 代理、`SYNC_TOKEN` 与 `Schema` 说明收进 `<details>` 折叠区并各配一句通俗解释。
+- **首次三步新手引导**（`js/app.js`、`css/style.css`）：首次空词库打开今日页展示 3 步引导（录入单词 → 闪卡学习 → 每日复习），支持随时跳过并在「设置 → 关于」重看；完成标记存于本机独立键 `wordnote_onboarding_done_v1`，不污染 Schema 或导出备份。
+- **版本与缓存对齐**：`APP_VERSION = "v1.4.4"`，`index.html` 升至 `?v=1.4.4`。
+
+### 涉及文件
+- `DESIGN_AND_TECH_SPEC.md`、`index.html`、`css/style.css`、`js/modules/vocab.js`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md`
 
 ---
 

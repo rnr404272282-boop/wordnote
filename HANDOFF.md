@@ -7,16 +7,16 @@
 
 ## 一、当前总览
 
-- **当前所处阶段**：`v1.4.3 例句/短文朗读语音选错与卡死紧急修复完成` — **已通过全量 13 套自动化测试与双视口真实浏览器复测**
-- **下一阶段目标**：`v1.5.0`（教师实测 Batch 2：`FB-03/07/09/10/11/14/15/16` — 初中学段模式与教学闭环升级；用户已预确认 `settings.learnerStage` 默认 `"adult"` 并在设置页顶部醒目提供学段切换）
+- **当前所处阶段**：`v1.4.4 Batch A 低风险速修完成` — **已通过全量 14 套自动化测试与 1280/390/360 三视口真实浏览器复测（待审计窗口复审后启动 Batch B）**
+- **下一阶段目标**：`v1.5.0`（Batch B — 学习水平模型：`schemaVersion: 1 → 2`、`answerLog`、`dailyStats`、`levelSnapshot`、`levelResetAt`、`masteryLevel 0–5`、三项独立掌握分、`#sb-*-cefr` 静态占位改 `"--"`，先更新 `DESIGN_AND_TECH_SPEC.md` §4.2/4.3/4.6 再写码）
 - **版本与回滚基线**：
   - 远端仓库：`https://github.com/rnr404272282-boop/wordnote.git` · 外网 Pages：`https://rnr404272282-boop.github.io/wordnote/`（每次更新提交打标后须执行 `git push origin main --tags`，见 `AGENTS.md` 规则 8）。
-  - 分支 `main`，最新可回滚基线标签：`v1.4.3`（历史里程碑：`baseline-phase1-audit-fix1`、`baseline-phase1-polish`、`baseline-phase1-copy`、`v1.0.3`、`v1.1.0`、`v1.2.0`、`v1.2.1`、`v1.3.0`、`v1.3.1`、`v1.3.2`、`v1.3.3`、`v1.3.4`、`v1.3.5`、`v1.4.0`、`v1.4.1`、`v1.4.2`）。
+  - 分支 `main`，最新可回滚基线标签：`v1.4.4`（历史里程碑：`baseline-phase1-audit-fix1`、`baseline-phase1-polish`、`baseline-phase1-copy`、`v1.0.3`、`v1.1.0`、`v1.2.0`、`v1.2.1`、`v1.3.0`、`v1.3.1`、`v1.3.2`、`v1.3.3`、`v1.3.4`、`v1.3.5`、`v1.4.0`、`v1.4.1`、`v1.4.2`、`v1.4.3`）。
   - 随时可执行以下命令回滚或比对差异：
     ```powershell
     git log --oneline -n 20
-    git diff v1.4.2..v1.4.3 --stat
-    git checkout v1.4.3
+    git diff v1.4.3..v1.4.4 --stat
+    git checkout v1.4.4
     ```
 
 ---
@@ -769,6 +769,43 @@
   - 新增 `verify_speech_fix.js` → `ALL_SPEECH_FIX_ASSERTIONS_PASSED`（覆盖外语误匹配拦截、Apple 特效音屏蔽、本地优先/Edge 英文优先、中断防吞音与 `paused` 恢复、失败备用语音重试与显式 Toast、`<=120` 字符安全分块）；
   - 其余 12 套（`verify_teacher_batch1.js`、`verify_contracts.js`、`verify_unit.js`、`verify_blockers.js`、`verify_sync.js`、`verify_flashcard.js`、`verify_anti_inflation.js`、`verify_photo_vocab.js`、`verify_word_audit.js`、`verify_article_lookup.js`、`verify_grammar.js`、`verify_worker.mjs`）全部通过。
 - **双视口真实 Chrome CDP 验收（`1280×800` / `390×844`）**：`errorCount: 0`，设置页 `v1.4.3` 与 `#btn-test-sentence` 正常，短文 `朗读全文 ↔ 停止朗读` 原地切换与外部打断后再次点击立即播报均通过，桌面与手机均零溢出。
+
+---
+
+## 二十四、阶段交接记录：v1.4.4 Batch A 低风险速修（2026-12-29 · 模型：Gemini 4 Helium）
+
+### [规则 3 · 范围锁定]
+- **本次允许修改的文件白名单（Batch A 6 项，零 Schema 与 `EL.*` 公开契约变更）**：
+  - `DESIGN_AND_TECH_SPEC.md`、`index.html`、`css/style.css`、`js/modules/vocab.js`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md`
+- **实际修改文件（全部在白名单内，零越界、零未授权重构）**：
+  - `DESIGN_AND_TECH_SPEC.md`、`index.html`、`css/style.css`、`js/modules/vocab.js`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md`
+- **未触碰文件（明确保留）**：`js/speech.js`（完整保留 `v1.4.3` 朗读热修）、`parsePastedWordText`（完整保留 `v1.4.2` 课本格式解析）、`js/store.js`、`js/adaptive.js`、`js/llm.js`、`js/modules/grammar.js`、`js/modules/sentence.js`、`AGENTS.md`、`manifest.json`、`sync-worker/*`。
+
+### [规则 5 · 交接状态与基线]
+- **可回滚基线**：分支 `main`，标签 `v1.4.4`（上一基线 `v1.4.3` / `9003aa6`）。
+- **已完成项（Batch A 全部 6 项 + 全部对齐提醒）**：
+  1. **听写模式切换重置**（`js/modules/vocab.js`）：切换「听音拼写 / 看义默写（静音）」时清零 `dictSubmitted`、`dictHintVisible`、撤销未消费的末尾回炉重复项、恢复可编辑空输入框；
+  2. **词卡空字段折叠**（`js/modules/vocab.js`）：`renderIpaLineHtml` 覆盖 `renderWordCard`、`renderFlashcardView`、`renderLookupCardBody`——双侧音标为空隐藏整行，单侧有值仅显有值侧；搭配、例句、翻译、助记为空一律折叠；
+  3. **全模块 1:1 Hash 路由**（`js/app.js`、`js/modules/vocab.js`）：`#/today`（今日）、`#/learn`（学新词）、`#/words`（词库）、`#/review`（复习）、`#/dictation`（听写）、`#/article`（短文）、`#/grammar`（语法）、`#/sentence`（造句）、`#/settings`（设置）；支持刷新保持当前页、前进/后退与直接访问不空白，未知 hash 安全回退 `#/today`；
+  4. **提前结算自定义确认弹窗**（`js/modules/vocab.js`、`css/style.css`）：作为模块内 `openConfirmModal` 复用 `EL.App.openModal`（`role="dialog"`）替换提前结算原生 `window.confirm()`，保持 `EL.App` 5 个公开导出完全冻结；
+  5. **设置页说人话与 `<details>` 折叠**（`js/app.js`、`css/style.css`）：识图独立模型、Cloudflare Worker 中转、`SYNC_TOKEN`、Schema 说明均收入 `<details>` 折叠区并附通俗解释；
+  6. **首次三步新手引导**（`js/app.js`、`css/style.css`）：首次空词库打开今日页显示 3 步引导（录入单词 → 闪卡学习 → 每日复习），可跳过、可从「设置 → 关于」重看；完成标记存于独立本机键 `wordnote_onboarding_done_v1`，不污染 Schema 或 JSON 导出。
+- **待复审与下一批次**：
+  - 本批次 `v1.4.4` 已推送 `origin main --tags`，交回审计窗口复审；
+  - 审计通过后启动 **Batch B（`v1.5.0` · 学习水平模型）**，届时先更新 `DESIGN_AND_TECH_SPEC.md` §4.2/4.3/4.6（含 `schemaVersion: 1 → 2`、`answerLog`、`dailyStats`、`levelSnapshot`、`levelResetAt`、`masteryLevel` 及 `index.html` `#sb-*-cefr` 占位改 `"--"`）再写代码。
+- **已知风险 / 阻断项**：无。
+
+### [规则 7 · 验收留证]
+- **静态语法与规范**：`node --check` 全部 8 个 JS 文件通过（`NODE_CHECK_ALL_8_PASSED`）；全量 8 个 JS 均为 `ALL_8_JS_NO_EMOJI_OK`。
+- **自动化回归测试（14 套全通过，退出码 `0`）**：
+  - 新增 `verify_batch_a.js` → `ALL_BATCH_A_ASSERTIONS_PASSED`（覆盖听写切模式重置、双空/单侧音标折叠、全部 9 条 Hash 路由与 `hashchange`/未知回退、提前结算自定义弹窗零 `window.confirm`、设置页 `<details>` 与通俗说明、新手引导 3 步与独立键隔离）；
+  - `verify_contracts.js`（证明 `EL.App` 导出 1:1 冻结未漂移）、`verify_flashcard.js`（已同步适配提前结算自定义弹窗与 `v1.4.4`）、`verify_speech_fix.js`、`verify_teacher_batch1.js`、`verify_unit.js`、`verify_blockers.js`、`verify_sync.js`、`verify_anti_inflation.js`、`verify_photo_vocab.js`、`verify_word_audit.js`、`verify_article_lookup.js`、`verify_grammar.js`、`verify_worker.mjs` 全部通过。
+- **三视口真实 Chrome CDP 验收（`1280×800` / `390×844` / `360×800`）**：
+  - `errorCount: 0`；设置页 `v1.4.4`、3 处 `<details>` 默认全折叠；
+  - 实测 `#/words` 整页刷新停留在词库页、`#/sentence` 点浏览器后退回到 `#/grammar`；
+  - 实测单侧 `UK /ɪnˈkʌrɪdʒ/` 仅显英音、双空音标隐藏整行、听写答错切模式清空反馈与输入框、提前结算弹出 `role="dialog"` 确认框；
+  - 桌面 `1265/1280`、手机 `390/390` 与窄屏 `360/360`（新手引导、确认弹窗、设置页）均零横向溢出，已逐张截图人工视觉复核。
+
 
 
 

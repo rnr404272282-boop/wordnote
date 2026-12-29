@@ -3,7 +3,50 @@
 
   const EL = (global.EL = global.EL || {});
 
+  const ONBOARDING_LS_KEY = "wordnote_onboarding_done_v1";
+  const ONBOARDING_STEPS = [
+    {
+      step: "01",
+      title: "录入单词",
+      desc: "拍下课本或笔记单词表，或直接粘贴带序号、词性与短语的词单，确认后一键入库。"
+    },
+    {
+      step: "02",
+      title: "闪卡学习",
+      desc: "可先生成短文在语境里点词查义，也可直接进入闪卡速背，记不住的词会自动回炉重练。"
+    },
+    {
+      step: "03",
+      title: "每日复习",
+      desc: "每天清空到期复习词，配合听写（支持静音默写）与实战造句，把单词真正用起来。"
+    }
+  ];
+
+  const HASH_TO_ROUTE = {
+    "#/today": { view: "dashboard", subtab: null },
+    "#/learn": { view: "vocab", subtab: "learn" },
+    "#/words": { view: "vocab", subtab: "wordbook" },
+    "#/review": { view: "vocab", subtab: "review" },
+    "#/dictation": { view: "vocab", subtab: "dictation" },
+    "#/article": { view: "vocab", subtab: "article" },
+    "#/grammar": { view: "grammar", subtab: null },
+    "#/sentence": { view: "sentence", subtab: null },
+    "#/settings": { view: "settings", subtab: null }
+  };
+
+  const VOCAB_SUBTAB_TO_HASH = {
+    learn: "#/learn",
+    review: "#/review",
+    dictation: "#/dictation",
+    article: "#/article",
+    wordbook: "#/words"
+  };
+
   let currentView = "dashboard"; // "dashboard" | "vocab" | "grammar" | "sentence" | "settings"
+  let currentVocabSubTab = "learn";
+  let isApplyingHash = false;
+  let onboardingStep = 0;
+  let forceShowOnboarding = false;
   let isTestingApi = false;
   let apiTestMessage = "";
   let showApiKey = false;
@@ -21,8 +64,73 @@
     settings: "设置"
   };
 
-  const APP_VERSION = "v1.4.3";
-  const APP_RELEASE_DATE = "2026-12-28";
+  const APP_VERSION = "v1.4.4";
+  const APP_RELEASE_DATE = "2026-12-29";
+
+  function isOnboardingDone() {
+    try {
+      return Boolean(global.localStorage && global.localStorage.getItem(ONBOARDING_LS_KEY) === "1");
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function markOnboardingDone() {
+    forceShowOnboarding = false;
+    try {
+      if (global.localStorage) global.localStorage.setItem(ONBOARDING_LS_KEY, "1");
+    } catch (_) {}
+  }
+
+  function clearOnboardingDone() {
+    onboardingStep = 0;
+    forceShowOnboarding = true;
+    try {
+      if (global.localStorage) global.localStorage.removeItem(ONBOARDING_LS_KEY);
+    } catch (_) {}
+  }
+
+  function normalizeHashKey(rawHash) {
+    const clean = String(rawHash || "").trim().toLowerCase().replace(/\/+$/, "");
+    if (!clean || clean === "#" || clean === "#/") return "";
+    return clean;
+  }
+
+  function parseHashRoute(rawHash) {
+    const key = normalizeHashKey(rawHash);
+    if (key && Object.prototype.hasOwnProperty.call(HASH_TO_ROUTE, key)) {
+      return Object.assign({ canonicalHash: key }, HASH_TO_ROUTE[key]);
+    }
+    return { view: "dashboard", subtab: null, canonicalHash: "#/today" };
+  }
+
+  function routeToHash(view, subtab) {
+    if (view === "vocab") {
+      const sub = subtab || currentVocabSubTab || "learn";
+      return VOCAB_SUBTAB_TO_HASH[sub] || "#/learn";
+    }
+    if (view === "grammar") return "#/grammar";
+    if (view === "sentence") return "#/sentence";
+    if (view === "settings") return "#/settings";
+    return "#/today";
+  }
+
+  function syncLocationHash(targetHash, useReplace) {
+    if (typeof window === "undefined" || !window.location) return;
+    if (normalizeHashKey(window.location.hash) === targetHash) return;
+    try {
+      if (useReplace && window.history && typeof window.history.replaceState === "function") {
+        const base = window.location.href.split("#")[0];
+        window.history.replaceState(null, "", base + targetHash);
+      } else {
+        window.location.hash = targetHash;
+      }
+    } catch (_) {
+      try {
+        window.location.hash = targetHash;
+      } catch (__) {}
+    }
+  }
 
   function formatSyncTime(ts) {
     if (!ts) return "尚未同步";
@@ -117,6 +225,42 @@
     const topWeak = EL.Adaptive.getTopWeakTags(4);
     const notes = profile.memoryNotes || [];
     const needsApi = !settings.apiKey && !/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(settings.apiBaseUrl || "");
+    const showOnboarding = forceShowOnboarding || (!isOnboardingDone() && !allWords.length);
+    const obIdx = Math.max(0, Math.min(ONBOARDING_STEPS.length - 1, onboardingStep));
+    const obCur = ONBOARDING_STEPS[obIdx];
+
+    const onboardingHtml = showOnboarding
+      ? `<div class="card onboarding-card" id="onboarding-card">
+          <div class="row-between" style="margin-bottom:8px;">
+            <div class="row">
+              <span class="tag tag-success">新手引导 ${obIdx + 1} / ${ONBOARDING_STEPS.length}</span>
+              <strong>3 步上手 WordNote</strong>
+            </div>
+            <button type="button" class="btn btn-sm btn-ghost" id="btn-onboarding-skip">跳过</button>
+          </div>
+          <div class="onboarding-steps">
+            ${ONBOARDING_STEPS.map(
+              (item, idx) => `<button type="button" class="onboarding-step-pill ${idx === obIdx ? "is-active" : idx < obIdx ? "is-done" : ""}" data-ob-step="${idx}">${item.step} ${EL.escapeHtml(item.title)}</button>`
+            ).join("")}
+          </div>
+          <div class="onboarding-body">
+            <div class="onboarding-title">${EL.escapeHtml(obCur.title)}</div>
+            <p class="hint" style="margin:4px 0 0;">${EL.escapeHtml(obCur.desc)}</p>
+          </div>
+          <div class="row-between" style="margin-top:10px;">
+            ${
+              obIdx > 0
+                ? `<button type="button" class="btn btn-sm btn-ghost" id="btn-onboarding-prev">上一步</button>`
+                : `<span class="hint">可随时跳过，稍后在「设置 → 关于」重看</span>`
+            }
+            ${
+              obIdx < ONBOARDING_STEPS.length - 1
+                ? `<button type="button" class="btn btn-sm btn-primary" id="btn-onboarding-next">下一步</button>`
+                : `<button type="button" class="btn btn-sm btn-primary" id="btn-onboarding-start">开始录入单词</button>`
+            }
+          </div>
+        </div>`
+      : "";
 
     container.innerHTML = `
       <div class="page-head">
@@ -126,6 +270,8 @@
         </div>
         <span class="tag tag-success">已连续学习 ${EL.escapeHtml(profile.streakDays || 0)} 天</span>
       </div>
+
+      ${onboardingHtml}
 
       ${
         needsApi
@@ -252,12 +398,52 @@
       }
     `;
 
+    container.querySelectorAll("[data-ob-step]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.getAttribute("data-ob-step"));
+        if (Number.isInteger(idx) && idx >= 0 && idx < ONBOARDING_STEPS.length) {
+          onboardingStep = idx;
+          renderDashboard(container);
+        }
+      });
+    });
+
+    const obSkipBtn = container.querySelector("#btn-onboarding-skip");
+    if (obSkipBtn) {
+      obSkipBtn.addEventListener("click", () => {
+        markOnboardingDone();
+        renderDashboard(container);
+      });
+    }
+
+    const obPrevBtn = container.querySelector("#btn-onboarding-prev");
+    if (obPrevBtn) {
+      obPrevBtn.addEventListener("click", () => {
+        onboardingStep = Math.max(0, onboardingStep - 1);
+        renderDashboard(container);
+      });
+    }
+
+    const obNextBtn = container.querySelector("#btn-onboarding-next");
+    if (obNextBtn) {
+      obNextBtn.addEventListener("click", () => {
+        onboardingStep = Math.min(ONBOARDING_STEPS.length - 1, onboardingStep + 1);
+        renderDashboard(container);
+      });
+    }
+
+    const obStartBtn = container.querySelector("#btn-onboarding-start");
+    if (obStartBtn) {
+      obStartBtn.addEventListener("click", () => {
+        markOnboardingDone();
+        navigate("vocab", { subtab: "learn" });
+      });
+    }
+
     container.querySelectorAll("[data-dash-vocab]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const sub = btn.getAttribute("data-dash-vocab");
-        currentView = "vocab";
-        updateChrome();
-        EL.Vocab.render(document.getElementById("view-root"), sub);
+        navigate("vocab", { subtab: sub });
       });
     });
 
@@ -342,35 +528,38 @@
           </div>
           ${apiTestMessage ? `<div class="hint">${EL.escapeHtml(apiTestMessage)}</div>` : ""}
 
-          <div class="settings-subbox">
-            <div class="row-between">
-              <strong>识图模型（可选 · 留空复用主接口）</strong>
-              <button type="button" class="btn btn-sm btn-ghost" id="btn-clear-vision">清空并复用主接口</button>
-            </div>
-            <div class="hint">纯文本模型（如 DeepSeek chat）不支持看图，拍照识词可单独配置免费视觉模型；原图仅用于识别，不会保存或上传至云同步。</div>
-            <div class="chip-list">
-              ${EL.LLM.VISION_PRESETS.map(
-                (pr) => `<button type="button" class="chip" data-vision-preset="${EL.escapeHtml(pr.id)}" title="${EL.escapeHtml(pr.note)}">${EL.escapeHtml(pr.name)}</button>`
-              ).join("")}
-            </div>
-            <div class="grid-2">
-              <div class="field">
-                <label class="field-label" for="set-vision-baseurl">识图 Base URL</label>
-                <input id="set-vision-baseurl" class="input" type="url" value="${EL.escapeHtml(s.visionBaseUrl || "")}" placeholder="留空复用主接口" />
+          <details class="settings-details" ${s.visionBaseUrl || s.visionModel || s.visionApiKey ? "open" : ""}>
+            <summary class="settings-details-summary">进阶配置：单独指定拍照识图模型（可选）</summary>
+            <div class="settings-subbox" style="margin-top:10px;">
+              <div class="row-between">
+                <span class="hint">平时留空即可复用上面的主接口；仅主模型不支持看图时再单独填写。</span>
+                <button type="button" class="btn btn-sm btn-ghost" id="btn-clear-vision">清空并复用主接口</button>
+              </div>
+              <div class="hint">原图仅在当前页面内存用于识词，不会保存或上传到云同步。</div>
+              <div class="chip-list">
+                ${EL.LLM.VISION_PRESETS.map(
+                  (pr) => `<button type="button" class="chip" data-vision-preset="${EL.escapeHtml(pr.id)}" title="${EL.escapeHtml(pr.note)}">${EL.escapeHtml(pr.name)}</button>`
+                ).join("")}
+              </div>
+              <div class="grid-2">
+                <div class="field">
+                  <label class="field-label" for="set-vision-baseurl">识图接口地址（Base URL）</label>
+                  <input id="set-vision-baseurl" class="input" type="url" value="${EL.escapeHtml(s.visionBaseUrl || "")}" placeholder="留空复用主接口" />
+                </div>
+                <div class="field">
+                  <label class="field-label" for="set-vision-model">识图模型名称</label>
+                  <input id="set-vision-model" class="input" type="text" value="${EL.escapeHtml(s.visionModel || "")}" placeholder="例如 glm-4v-flash" />
+                </div>
               </div>
               <div class="field">
-                <label class="field-label" for="set-vision-model">识图模型名称</label>
-                <input id="set-vision-model" class="input" type="text" value="${EL.escapeHtml(s.visionModel || "")}" placeholder="例如 glm-4v-flash" />
+                <label class="field-label" for="set-vision-apikey">识图 API Key（同域名留空可复用主 Key）</label>
+                <div class="row">
+                  <input id="set-vision-apikey" class="input" type="${showVisionApiKey ? "text" : "password"}" value="${EL.escapeHtml(s.visionApiKey || "")}" placeholder="留空则同域名复用主 API Key" style="flex:1;" />
+                  <button type="button" class="btn btn-ghost" id="btn-toggle-vision-key">${showVisionApiKey ? "隐藏" : "显示"}</button>
+                </div>
               </div>
             </div>
-            <div class="field">
-              <label class="field-label" for="set-vision-apikey">识图 API Key（同域名留空可复用主 Key）</label>
-              <div class="row">
-                <input id="set-vision-apikey" class="input" type="${showVisionApiKey ? "text" : "password"}" value="${EL.escapeHtml(s.visionApiKey || "")}" placeholder="留空则同域名复用主 API Key" style="flex:1;" />
-                <button type="button" class="btn btn-ghost" id="btn-toggle-vision-key">${showVisionApiKey ? "隐藏" : "显示"}</button>
-              </div>
-            </div>
-          </div>
+          </details>
         </div>
       </div>
 
@@ -464,46 +653,56 @@
 
       <div class="card">
         <div class="card-title">
-          <span>云同步</span>
+          <span>云同步（多设备接力）</span>
           <span class="tag">${s.sync && s.sync.provider === "webdav-proxy" ? "已启用" : "未启用"}</span>
         </div>
         <div class="stack">
-          <div class="row-between">
-            <span>同步方式</span>
-            <select id="set-sync-provider" class="select" style="width:auto;min-height:38px;">
-              <option value="none" ${!s.sync || s.sync.provider !== "webdav-proxy" ? "selected" : ""}>关闭（仅本机）</option>
-              <option value="webdav-proxy" ${s.sync && s.sync.provider === "webdav-proxy" ? "selected" : ""}>坚果云（经代理）</option>
-            </select>
+          <div class="hint">
+            把词库和学习进度同步到你自己的坚果云，手机和电脑就能接力学习；不开启也能完整本地使用。
           </div>
-
-          <div class="field">
-            <label class="field-label" for="set-sync-url">代理地址（Cloudflare Worker URL）</label>
-            <input id="set-sync-url" class="input" type="url" value="${EL.escapeHtml((s.sync && s.sync.workerUrl) || "")}" placeholder="https://wordnote-sync.yourname.workers.dev" />
-          </div>
-
-          <div class="field">
-            <label class="field-label" for="set-sync-token">同步口令（仅留在本机）</label>
-            <div class="row">
-              <input id="set-sync-token" class="input" type="${showSyncToken ? "text" : "password"}" value="${EL.escapeHtml((s.sync && s.sync.syncToken) || "")}" placeholder="与 Worker 中 SYNC_TOKEN 一致" style="flex:1;" />
-              <button type="button" class="btn btn-ghost" id="btn-toggle-sync-token">${showSyncToken ? "隐藏" : "显示"}</button>
-            </div>
-          </div>
-
-          <div class="row">
-            <button type="button" class="btn btn-primary" id="btn-save-sync">保存同步配置</button>
-            <button type="button" class="btn btn-ghost" id="btn-test-sync" ${isTestingSync ? "disabled" : ""}>
-              ${isTestingSync ? '<span class="spinner"></span> 测试中...' : "测试连接"}
-            </button>
-            <button type="button" class="btn btn-soft" id="btn-sync-now" ${isSyncingNow ? "disabled" : ""}>
-              ${isSyncingNow ? '<span class="spinner"></span> 同步中...' : "立即同步"}
-            </button>
-          </div>
-
           <div class="hint" id="sync-status-line">${EL.escapeHtml(renderSyncStatusText())}</div>
 
-          <div class="hint">
-            坚果云账号与应用密码配在 Cloudflare Worker 环境变量中，部署步骤见 sync-worker/DEPLOY.md。启用后，词库、成绩、常错点与接口配置（含 API Key）会同步至你的坚果云文件；代理地址与同步口令仅留在本机。
-          </div>
+          <details class="settings-details" ${(s.sync && s.sync.provider === "webdav-proxy") || isTestingSync || isSyncingNow || syncFeedbackMsg ? "open" : ""}>
+            <summary class="settings-details-summary">展开高级同步配置（中转代理与同步口令）</summary>
+            <div class="stack" style="margin-top:10px;">
+              <div class="row-between">
+                <span>同步方式</span>
+                <select id="set-sync-provider" class="select" style="width:auto;min-height:38px;">
+                  <option value="none" ${!s.sync || s.sync.provider !== "webdav-proxy" ? "selected" : ""}>关闭（仅本机）</option>
+                  <option value="webdav-proxy" ${s.sync && s.sync.provider === "webdav-proxy" ? "selected" : ""}>坚果云（经中转代理）</option>
+                </select>
+              </div>
+
+              <div class="field">
+                <label class="field-label" for="set-sync-url">中转代理地址（Cloudflare Worker）</label>
+                <input id="set-sync-url" class="input" type="url" value="${EL.escapeHtml((s.sync && s.sync.workerUrl) || "")}" placeholder="https://wordnote-sync.yourname.workers.dev" />
+                <div class="hint">通俗说明：浏览器不能直接读写坚果云，这里填你免费部署的 Cloudflare Worker 中转网址来代为转发。</div>
+              </div>
+
+              <div class="field">
+                <label class="field-label" for="set-sync-token">同步口令（仅留在本机）</label>
+                <div class="row">
+                  <input id="set-sync-token" class="input" type="${showSyncToken ? "text" : "password"}" value="${EL.escapeHtml((s.sync && s.sync.syncToken) || "")}" placeholder="与 Worker 中 SYNC_TOKEN 一致" style="flex:1;" />
+                  <button type="button" class="btn btn-ghost" id="btn-toggle-sync-token">${showSyncToken ? "隐藏" : "显示"}</button>
+                </div>
+                <div class="hint">通俗说明：你自定义的访问暗号（对应 Worker 里的 SYNC_TOKEN），用来防止别人读写你的云端文件，不会上传。</div>
+              </div>
+
+              <div class="row">
+                <button type="button" class="btn btn-primary" id="btn-save-sync">保存同步配置</button>
+                <button type="button" class="btn btn-ghost" id="btn-test-sync" ${isTestingSync ? "disabled" : ""}>
+                  ${isTestingSync ? '<span class="spinner"></span> 测试中...' : "测试连接"}
+                </button>
+                <button type="button" class="btn btn-soft" id="btn-sync-now" ${isSyncingNow ? "disabled" : ""}>
+                  ${isSyncingNow ? '<span class="spinner"></span> 同步中...' : "立即同步"}
+                </button>
+              </div>
+
+              <div class="hint">
+                坚果云账号与应用密码配在 Worker 环境变量里（部署步骤见 sync-worker/DEPLOY.md）。启用后会同步词库、学习记录与接口配置。
+              </div>
+            </div>
+          </details>
         </div>
       </div>
 
@@ -512,7 +711,7 @@
         <div class="stack">
           <label class="row" style="font-size:13px;">
             <input type="checkbox" id="chk-export-key" />
-            <span>导出时包含 API Key（默认不包含）</span>
+            <span>导出时包含 API Key（默认不包含，分享更安全）</span>
           </label>
           <div class="row">
             <button type="button" class="btn btn-primary" id="btn-export-json">导出 JSON</button>
@@ -521,7 +720,7 @@
             <button type="button" class="btn btn-danger" id="btn-clear-data">清空数据</button>
           </div>
           <div class="hint">
-            数据保存在本机浏览器中，可通过 JSON 文件导出备份或迁移到其他设备。
+            所有学习数据默认存在本机浏览器，随时可导出 JSON 文件做备份或换设备导入。
           </div>
         </div>
       </div>
@@ -529,7 +728,10 @@
       <div class="card">
         <div class="card-title">
           <span>关于</span>
-          <span class="tag">${EL.escapeHtml(APP_VERSION)}</span>
+          <div class="row">
+            <button type="button" class="btn btn-sm btn-ghost" id="btn-reopen-onboarding">重看新手引导</button>
+            <span class="tag">${EL.escapeHtml(APP_VERSION)}</span>
+          </div>
         </div>
         <div class="stack" style="gap:8px;">
           <div class="row-between">
@@ -541,16 +743,24 @@
             <span>${EL.escapeHtml(APP_VERSION)} · ${EL.escapeHtml(APP_RELEASE_DATE)}</span>
           </div>
           <div class="row-between">
-            <span class="hint">数据格式</span>
-            <span>Schema v${EL.escapeHtml(state.schemaVersion || 1)}</span>
-          </div>
-          <div class="row-between">
             <span class="hint">本地数据</span>
             <span>已学 ${wordCount} 词 · 短文 ${articleCount} 篇 · 造句 ${logCount} 条</span>
           </div>
-          <div class="hint" style="padding-top:4px;border-top:1px solid var(--border);">
-            纯静态运行；启用云同步时，词库、成绩与接口配置会经 HTTPS 同步至你的坚果云私有文件，代理地址与同步口令仅留在本机。版本记录见 CHANGELOG.md。
-          </div>
+          <details class="settings-details">
+            <summary class="settings-details-summary">查看数据格式与技术说明（Schema）</summary>
+            <div class="stack" style="margin-top:8px;gap:6px;">
+              <div class="row-between">
+                <span class="hint">数据结构版本</span>
+                <span>Schema v${EL.escapeHtml(state.schemaVersion || 1)}</span>
+              </div>
+              <div class="hint">
+                通俗说明：Schema 是本地与云端存档的字段格式版本号，用来保证应用升级后，旧备份文件依然能安全导入不丢数据。
+              </div>
+              <div class="hint">
+                本应用为纯静态网页；启用云同步时，词库、成绩与接口配置经 HTTPS 存至你自己的坚果云私有文件，代理地址与同步口令仅留在本机。版本记录见 CHANGELOG.md。
+              </div>
+            </div>
+          </details>
         </div>
       </div>
     `;
@@ -796,6 +1006,14 @@
       reader.readAsText(file);
     });
 
+    const reopenObBtn = container.querySelector("#btn-reopen-onboarding");
+    if (reopenObBtn) {
+      reopenObBtn.addEventListener("click", () => {
+        clearOnboardingDone();
+        navigate("dashboard");
+      });
+    }
+
     container.querySelector("#btn-clear-data").addEventListener("click", async () => {
       if (!window.confirm("确定清空所有单词、短文、造句记录和备忘吗？建议先导出备份。")) return;
       await EL.Store.clearAll();
@@ -808,23 +1026,39 @@
     });
   }
 
-  function navigate(view) {
-    if (currentView === "vocab" && view !== "vocab" && EL.Vocab.onLeave) {
+  function navigate(view, opts) {
+    const options = opts && typeof opts === "object" ? opts : {};
+    const targetView = VIEW_TITLES[view] ? view : "dashboard";
+    if (currentView === "vocab" && targetView !== "vocab" && EL.Vocab.onLeave) {
       EL.Vocab.onLeave();
     }
-    if (currentView === "grammar" && view !== "grammar" && EL.Grammar && EL.Grammar.onLeave) {
+    if (currentView === "grammar" && targetView !== "grammar" && EL.Grammar && EL.Grammar.onLeave) {
       EL.Grammar.onLeave();
     }
-    currentView = VIEW_TITLES[view] ? view : "dashboard";
+    currentView = targetView;
+    if (currentView === "vocab" && options.subtab) {
+      currentVocabSubTab = options.subtab;
+    }
     updateChrome();
 
-    const root = document.getElementById("view-root");
-    if (!root) return;
-    if (currentView === "dashboard") renderDashboard(root);
-    else if (currentView === "vocab") EL.Vocab.render(root);
-    else if (currentView === "grammar") EL.Grammar.render(root);
-    else if (currentView === "sentence") EL.Sentence.render(root);
-    else if (currentView === "settings") renderSettings(root);
+    const prevApplying = isApplyingHash;
+    if (options.fromHash) isApplyingHash = true;
+    try {
+      const root = document.getElementById("view-root");
+      if (root) {
+        if (currentView === "dashboard") renderDashboard(root);
+        else if (currentView === "vocab") EL.Vocab.render(root, options.subtab || undefined);
+        else if (currentView === "grammar") EL.Grammar.render(root);
+        else if (currentView === "sentence") EL.Sentence.render(root);
+        else if (currentView === "settings") renderSettings(root);
+      }
+      if (!options.fromHash) {
+        const hash = routeToHash(currentView, currentView === "vocab" ? (options.subtab || currentVocabSubTab) : null);
+        syncLocationHash(hash, Boolean(options.replaceHash));
+      }
+    } finally {
+      isApplyingHash = prevApplying;
+    }
   }
 
   EL.App = {
@@ -882,6 +1116,26 @@
       }
     });
 
+    window.addEventListener("wordnote:subtab", (e) => {
+      const sub = e && e.detail && e.detail.subtab;
+      if (!sub || !VOCAB_SUBTAB_TO_HASH[sub]) return;
+      currentVocabSubTab = sub;
+      if (currentView === "vocab" && !isApplyingHash) {
+        syncLocationHash(VOCAB_SUBTAB_TO_HASH[sub], false);
+      }
+    });
+
+    window.addEventListener("hashchange", () => {
+      const route = parseHashRoute(window.location ? window.location.hash : "");
+      if (
+        route.view === currentView &&
+        (route.view !== "vocab" || !route.subtab || route.subtab === currentVocabSubTab)
+      ) {
+        return;
+      }
+      navigate(route.view, { subtab: route.subtab, fromHash: true });
+    });
+
     window.addEventListener("wordnote:synced", (e) => {
       const detail = (e && e.detail) || {};
       updateChrome();
@@ -893,12 +1147,19 @@
       const isTyping = activeTag === "INPUT" || activeTag === "TEXTAREA" || activeTag === "SELECT";
       if (detail.status === "ok" && detail.reason === "startup" && !isTyping) {
         applyTheme(EL.Store.getState().settings.theme);
-        navigate(currentView);
+        navigate(currentView, { subtab: currentView === "vocab" ? currentVocabSubTab : undefined, fromHash: true });
         toast("已从云端同步最新进度", "success");
       }
     });
 
-    navigate("dashboard");
+    const initialRawHash = window.location ? window.location.hash : "";
+    const initialRoute = parseHashRoute(initialRawHash);
+    const hasRecognizedHash = Boolean(normalizeHashKey(initialRawHash) && Object.prototype.hasOwnProperty.call(HASH_TO_ROUTE, normalizeHashKey(initialRawHash)));
+    navigate(initialRoute.view, {
+      subtab: initialRoute.subtab,
+      fromHash: hasRecognizedHash,
+      replaceHash: !hasRecognizedHash
+    });
 
     if (EL.Store.SyncAdapter.isConfigured()) {
       EL.Store.SyncAdapter.syncNow({ reason: "startup" }).catch((err) => {

@@ -2139,3 +2139,108 @@ button:focus-visible,
   font-size: 12px;
   font-weight: 600;
 }
+
+/* Batch A (v1.4.4): Confirm Modal, Plain-Language Settings Details, Onboarding */
+.confirm-modal-body {
+  gap: 12px;
+}
+
+.confirm-modal-msg {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.confirm-modal-actions {
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.settings-details {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  background: var(--surface-2);
+}
+
+.settings-details-summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.settings-details-summary::-webkit-details-marker {
+  display: none;
+}
+
+.settings-details-summary::after {
+  content: "+";
+  font-family: var(--font-mono);
+  font-size: 15px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.settings-details[open] > .settings-details-summary::after {
+  content: "-";
+}
+
+.onboarding-card {
+  margin-bottom: 14px;
+  border-color: var(--primary);
+  background: var(--surface);
+}
+
+.onboarding-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.onboarding-step-pill {
+  min-height: 34px;
+  padding: 6px 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.onboarding-step-pill.is-active {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.onboarding-step-pill.is-done {
+  border-color: var(--success);
+  color: var(--success);
+}
+
+.onboarding-body {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  overflow-wrap: anywhere;
+}
+
+.onboarding-title {
+  font-size: 15px;
+  font-weight: 700;
+}
