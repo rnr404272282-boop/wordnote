@@ -7,16 +7,16 @@
 
 ## 一、当前总览
 
-- **当前所处阶段**：`v1.4.4 Batch A 低风险速修完成` — **已通过全量 14 套自动化测试与 1280/390/360 三视口真实浏览器复测（待审计窗口复审后启动 Batch B）**
+- **当前所处阶段**：`v1.4.5 短文长度约束、5xx 自动重试与主导航唯一高亮修复完成` — **已通过全量 15 套自动化测试与真实浏览器复测（随时可进入 Batch B）**
 - **下一阶段目标**：`v1.5.0`（Batch B — 学习水平模型：`schemaVersion: 1 → 2`、`answerLog`、`dailyStats`、`levelSnapshot`、`levelResetAt`、`masteryLevel 0–5`、三项独立掌握分、`#sb-*-cefr` 静态占位改 `"--"`，先更新 `DESIGN_AND_TECH_SPEC.md` §4.2/4.3/4.6 再写码）
 - **版本与回滚基线**：
   - 远端仓库：`https://github.com/rnr404272282-boop/wordnote.git` · 外网 Pages：`https://rnr404272282-boop.github.io/wordnote/`（每次更新提交打标后须执行 `git push origin main --tags`，见 `AGENTS.md` 规则 8）。
-  - 分支 `main`，最新可回滚基线标签：`v1.4.4`（历史里程碑：`baseline-phase1-audit-fix1`、`baseline-phase1-polish`、`baseline-phase1-copy`、`v1.0.3`、`v1.1.0`、`v1.2.0`、`v1.2.1`、`v1.3.0`、`v1.3.1`、`v1.3.2`、`v1.3.3`、`v1.3.4`、`v1.3.5`、`v1.4.0`、`v1.4.1`、`v1.4.2`、`v1.4.3`）。
+  - 分支 `main`，最新可回滚基线标签：`v1.4.5`（历史里程碑：`baseline-phase1-audit-fix1`、`baseline-phase1-polish`、`baseline-phase1-copy`、`v1.0.3`、`v1.1.0`、`v1.2.0`、`v1.2.1`、`v1.3.0`、`v1.3.1`、`v1.3.2`、`v1.3.3`、`v1.3.4`、`v1.3.5`、`v1.4.0`、`v1.4.1`、`v1.4.2`、`v1.4.3`、`v1.4.4`）。
   - 随时可执行以下命令回滚或比对差异：
     ```powershell
     git log --oneline -n 20
-    git diff v1.4.3..v1.4.4 --stat
-    git checkout v1.4.4
+    git diff v1.4.4..v1.4.5 --stat
+    git checkout v1.4.5
     ```
 
 ---
@@ -805,6 +805,31 @@
   - 实测 `#/words` 整页刷新停留在词库页、`#/sentence` 点浏览器后退回到 `#/grammar`；
   - 实测单侧 `UK /ɪnˈkʌrɪdʒ/` 仅显英音、双空音标隐藏整行、听写答错切模式清空反馈与输入框、提前结算弹出 `role="dialog"` 确认框；
   - 桌面 `1265/1280`、手机 `390/390` 与窄屏 `360/360`（新手引导、确认弹窗、设置页）均零横向溢出，已逐张截图人工视觉复核。
+
+---
+
+## 二十五、阶段交接记录：v1.4.5 短文长度硬约束、5xx 自动重试与主导航唯一高亮（2026-12-29 · 模型：Gemini 4 Helium）
+
+### [规则 3 · 范围锁定]
+- **实际改动文件（7 个，零 Schema 与 `EL.*` 导出签名变更）**：
+  - `DESIGN_AND_TECH_SPEC.md`、`index.html`、`js/llm.js`、`js/modules/vocab.js`、`js/app.js`、`CHANGELOG.md`、`HANDOFF.md`
+- **严格保留项确认**：`js/speech.js` 与 `parsePastedWordText`（待用户手动粘贴复核）均**未改动**；`js/store.js`、`js/adaptive.js`、`js/modules/grammar.js`、`js/modules/sentence.js`、`css/style.css` 未触碰。
+
+### [规则 5 · 交接状态与基线]
+- **可回滚基线**：分支 `main`，标签 `v1.4.5`（上一基线 `v1.4.4` / `7202a2b`）。
+- **已完成项（全部 3 项补充修复）**：
+  1. **短文分档长度与每句 ≤2 目标词硬约束**（`js/llm.js`、`js/modules/vocab.js`）：`getArticleLengthSpec` 按词数分档（6 词 ≥60 词/6–8 句、10 词 ≥90 词/6–9 句、15 词 ≥120 词/8–12 句、20 词 ≥150 词/10–15 句、30 词 ≥200 词/12–18 句），硬约束每句至多 2 个目标词且分篇模式禁止单句敷衍；`maxTokens` 上限放宽至 `2400`；界面文案移除「每篇越短越自然」。
+  2. **AI 5xx / 网络瞬态错误自动重试一次**（`js/llm.js`）：`rawChatCompletion` 遇到 HTTP `5xx` 或瞬态网络/超时异常时自动等待 `450ms` 重试一次，仍败如实抛错；4xx/缺 Key/不支持识图不重试。
+  3. **主导航唯一高亮**（`js/app.js`）：新增 `syncNavHighlight()`，在 `updateChrome()`、`navigate()` 与 `hashchange` 时先清除全部 `[data-nav]` 高亮与非当前按钮焦点，再按当前路由设置唯一高亮。
+- **待人工/线上确认**：6/10/15/20 词四档在真实 DeepSeek `deepseek-chat` 下的实测字数与 100% 覆盖率，以及贴词录入手动粘贴复核。
+
+### [规则 7 · 验收留证]
+- **静态校验**：`node --check` 全部 8 个 JS 文件通过；全量 8 个 JS 均为 `ALL_8_JS_NO_EMOJI_OK`。
+- **自动化回归测试（15 套全通过，退出码 `0`）**：
+  - 新增 `verify_v145.js` → `ALL_V145_ASSERTIONS_PASSED`（覆盖 2/6/10/15/20/30 词六档 prompt 约束、500/网络错误自动重试成功、持续 503 重试 1 次后如实报错、401 不重试、污染双高亮被清空并唯一恢复）；
+  - 其余 14 套全部通过（`verify_photo_vocab.js`、`verify_word_audit.js`、`verify_article_lookup.js`、`verify_flashcard.js`、`verify_anti_inflation.js` 已对齐新篇幅约束、5xx 重试等待与 `v1.4.5`）。
+- **真实 Chrome CDP 验收**：8 条 hash 连续切换 + `launchWithWords` 跨模块跳转后侧栏与底栏始终严格仅 1 项 `.is-active`，设置页显示 `v1.4.5`，`errorCount: 0`。
+
 
 
 

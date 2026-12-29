@@ -183,7 +183,29 @@
     throw new Error("无法从模型回复中解析有效 JSON");
   }
 
-  async function rawChatCompletion({ baseUrl, apiKey, model, messages, temperature, maxTokens, timeoutMs, isVision }) {
+  function getArticleLengthSpec(wordCount) {
+    const n = Math.max(1, Number(wordCount) || 1);
+    if (n <= 6) return { minWords: 60, maxWords: 110, minSentences: 6, maxSentences: 8 };
+    if (n <= 10) return { minWords: 90, maxWords: 140, minSentences: 6, maxSentences: 9 };
+    if (n <= 15) return { minWords: 120, maxWords: 180, minSentences: 8, maxSentences: 12 };
+    if (n <= 20) return { minWords: 150, maxWords: 230, minSentences: 10, maxSentences: 15 };
+    return { minWords: 200, maxWords: 300, minSentences: 12, maxSentences: 18 };
+  }
+
+  function isRetryableLLMError(err) {
+    if (!err) return false;
+    if (err.code === "CONFIG_MISSING" || err.code === "VISION_UNSUPPORTED") return false;
+    if (typeof err.httpStatus === "number") {
+      return err.httpStatus >= 500 && err.httpStatus <= 599;
+    }
+    return err.code === "CORS_OR_NETWORK" || err.code === "TIMEOUT";
+  }
+
+  function sleepMs(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  async function rawChatCompletionOnce({ baseUrl, apiKey, model, messages, temperature, maxTokens, timeoutMs, isVision }) {
     const endpoint = resolveEndpoint(baseUrl);
     const isLocal = /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(endpoint);
     if (!apiKey && !isLocal) {
@@ -220,7 +242,9 @@
     } catch (networkErr) {
       if (timer) clearTimeout(timer);
       if (networkErr && networkErr.name === "AbortError") {
-        throw new Error("请求超时，请检查网络或尝试换一个响应更快的模型。");
+        const err = new Error("请求超时，请检查网络或尝试换一个响应更快的模型。");
+        err.code = "TIMEOUT";
+        throw err;
       }
       const err = new Error("网络请求失败或被浏览器 CORS 跨域策略拦截，请确认接口支持浏览器直连或更换中转地址。");
       err.code = "CORS_OR_NETWORK";
@@ -245,18 +269,27 @@
           `当前识图模型不支持图片输入 (${res.status})，请在「设置 → 识图模型」切换免费视觉模型（如智谱 glm-4v-flash），或先使用「贴词录入」。`
         );
         err.code = "VISION_UNSUPPORTED";
+        err.httpStatus = res.status;
         throw err;
       }
       if (res.status === 401 || res.status === 403) {
-        throw new Error(`鉴权失败 (${res.status})：API Key 无效或权限不足。${apiMsg}`);
+        const err = new Error(`鉴权失败 (${res.status})：API Key 无效或权限不足。${apiMsg}`);
+        err.httpStatus = res.status;
+        throw err;
       }
       if (res.status === 404) {
-        throw new Error(`接口或模型不存在 (404)：请检查 Base URL 与模型名称。${apiMsg}`);
+        const err = new Error(`接口或模型不存在 (404)：请检查 Base URL 与模型名称。${apiMsg}`);
+        err.httpStatus = res.status;
+        throw err;
       }
       if (res.status === 429) {
-        throw new Error(`触发限流或额度不足 (429)：请稍后重试。${apiMsg}`);
+        const err = new Error(`触发限流或额度不足 (429)：请稍后重试。${apiMsg}`);
+        err.httpStatus = res.status;
+        throw err;
       }
-      throw new Error(`API 错误 (${res.status})：${apiMsg}`);
+      const err = new Error(`API 错误 (${res.status})：${apiMsg}`);
+      err.httpStatus = res.status;
+      throw err;
     }
 
     const content =
@@ -269,6 +302,23 @@
       throw new Error("API 返回结构异常，未找到 choices[0].message.content");
     }
     return content;
+  }
+
+  async function rawChatCompletion(params) {
+    const maxRetries = params && params.noRetry ? 0 : 1;
+    let attempt = 0;
+    while (true) {
+      try {
+        return await rawChatCompletionOnce(params);
+      } catch (err) {
+        if (attempt < maxRetries && isRetryableLLMError(err)) {
+          attempt += 1;
+          await sleepMs(450);
+          continue;
+        }
+        throw err;
+      }
+    }
   }
 
   async function chatJSON({ systemPrompt, userPrompt, temperature, maxTokens, overrideConfig, noRepair }) {
@@ -766,8 +816,9 @@
         "Return ONLY valid JSON matching this schema:",
         '{"groups":[{"themeZh":"简短中文主题(<=10字)","words":["exact word from input"]}]}',
         "Rules:",
-        "- If all words fit naturally together into ONE short realistic everyday story or note, return exactly 1 group.",
+        "- If all words fit naturally together into ONE coherent everyday story or note, return exactly 1 group.",
         "- If the words span clearly unrelated domains, split them into 2 or 3 thematic groups (sizes do not need to be equal).",
+        "- Avoid tiny 1-word leftover groups when the word can fit naturally into another group.",
         "- Every input word MUST be placed into exactly one group. Do NOT invent new words or drop any input word.",
         "- Maximum 3 groups."
       ].join("\n");
@@ -840,25 +891,27 @@
       const cleanStyle = String(style || "日常故事").trim();
       const pTotal = Number(partTotal) > 1 ? Math.round(Number(partTotal)) : 1;
       const pIdx = Number(partIndex) >= 1 ? Math.round(Number(partIndex)) : 1;
+      const lenSpec = getArticleLengthSpec(targetList.length);
 
       const systemPrompt = [
-        "You write ultra-concise, natural English mini-passages using ALL target words naturally.",
+        "You write natural, coherent English short stories/passages that weave ALL target words smoothly into everyday context.",
         "Return ONLY valid JSON:",
-        '{"title":"Short Natural English Title","content":"The shortest natural English passage possible (no minimum word count) using every target word in context (inflections allowed).","translation":"自然流畅的中文翻译"}'
+        `{"title":"Short Natural English Title","content":"A coherent English short story/passage of at least ${lenSpec.minWords} words (${lenSpec.minWords}-${lenSpec.maxWords} words, ${lenSpec.minSentences}-${lenSpec.maxSentences} sentences) using every target word naturally (inflections allowed, at most 2 target words per sentence).","translation":"自然流畅的中文翻译"}`
       ].join("\n");
 
       const userPromptLines = [
         learnerCtx,
         `Style: ${cleanStyle}`,
         themeZh ? `Suggested scene/theme: ${String(themeZh).trim()}` : "",
-        pTotal > 1 ? `Series position: Passage ${pIdx} of ${pTotal}. Use a distinct everyday setting/topic.` : "",
+        pTotal > 1 ? `Series position: Passage ${pIdx} of ${pTotal}. Use a distinct everyday setting/topic and still write a complete coherent mini-story of at least ${lenSpec.minSentences} sentences (${lenSpec.minWords}+ words) — never a 1-sentence stub.` : "",
         avoidTopicHint ? `Avoid repeating previous passage topics/titles: ${String(avoidTopicHint).trim()}` : "",
         `MANDATORY: Every single one of these target words MUST appear naturally in the English content (inflections allowed): ${wordsStr}`,
-        "Length rule: Keep it as SHORT and crisp as possible. There is NO minimum word count — use only as many natural sentences as needed to fit all target words smoothly, with zero filler.",
-        "Avoid generic AI clichés such as 'in today's fast-paced world', 'delve into', 'a testament to', or overly dramatic openings. Write like a real short note, email, or everyday story."
+        `MANDATORY LENGTH & PACING: Write a coherent short story/passage with at least ${lenSpec.minSentences} sentences (aim for ${lenSpec.minSentences}-${lenSpec.maxSentences} sentences) and at least ${lenSpec.minWords} English words (aim for ${lenSpec.minWords}-${lenSpec.maxWords} words). Do NOT write disconnected word-list sentences.`,
+        "DENSITY RULE: Use AT MOST 2 target words per sentence so every target word blends naturally into real context.",
+        "Avoid generic AI clichés such as 'in today's fast-paced world', 'delve into', 'a testament to', or overly dramatic openings. Write like a real everyday story, dialogue, email, or short note."
       ].filter(Boolean);
 
-      const maxTokens = Math.min(1500, Math.max(700, targetList.length * 100));
+      const maxTokens = Math.min(2400, Math.max(950, 750 + targetList.length * 55));
       const res = await chatJSON({ systemPrompt, userPrompt: userPromptLines.join("\n"), temperature: 0.72, maxTokens });
       if (!res || typeof res.content !== "string" || !res.content.trim()) {
         throw new Error("模型未能生成短文内容");

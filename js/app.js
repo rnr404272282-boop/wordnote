@@ -64,7 +64,7 @@
     settings: "设置"
   };
 
-  const APP_VERSION = "v1.4.4";
+  const APP_VERSION = "v1.4.5";
   const APP_RELEASE_DATE = "2026-12-29";
 
   function isOnboardingDone() {
@@ -156,6 +156,33 @@
     document.documentElement.setAttribute("data-theme", t);
   }
 
+  function syncNavHighlight(explicitView) {
+    const hashKey = typeof window !== "undefined" && window.location ? normalizeHashKey(window.location.hash) : "";
+    const activeView = explicitView && VIEW_TITLES[explicitView]
+      ? explicitView
+      : (hashKey ? parseHashRoute(hashKey).view : currentView);
+    const navButtons = document.querySelectorAll("[data-nav]");
+    // Clear ALL nav highlights first to guarantee no stale dual highlight across route transitions
+    navButtons.forEach((btn) => {
+      btn.classList.remove("is-active");
+      if (typeof btn.removeAttribute === "function") btn.removeAttribute("aria-current");
+      if (
+        typeof document !== "undefined" &&
+        document.activeElement === btn &&
+        btn.getAttribute("data-nav") !== activeView &&
+        typeof btn.blur === "function"
+      ) {
+        btn.blur();
+      }
+    });
+    navButtons.forEach((btn) => {
+      if (btn.getAttribute("data-nav") === activeView) {
+        btn.classList.add("is-active");
+        if (typeof btn.setAttribute === "function") btn.setAttribute("aria-current", "page");
+      }
+    });
+  }
+
   function updateChrome() {
     const state = EL.Store.getState();
     const vocabCefr = EL.Adaptive.scoreToCEFR(state.profile.vocabScore);
@@ -178,9 +205,7 @@
     const tbTitle = document.getElementById("topbar-title");
     if (tbTitle) tbTitle.textContent = VIEW_TITLES[currentView] || "WordNote";
 
-    document.querySelectorAll("[data-nav]").forEach((btn) => {
-      btn.classList.toggle("is-active", btn.getAttribute("data-nav") === currentView);
-    });
+    syncNavHighlight(currentView);
   }
 
   function toast(message, type) {
@@ -1056,6 +1081,7 @@
         const hash = routeToHash(currentView, currentView === "vocab" ? (options.subtab || currentVocabSubTab) : null);
         syncLocationHash(hash, Boolean(options.replaceHash));
       }
+      syncNavHighlight(currentView);
     } finally {
       isApplyingHash = prevApplying;
     }
@@ -1131,6 +1157,7 @@
         route.view === currentView &&
         (route.view !== "vocab" || !route.subtab || route.subtab === currentVocabSubTab)
       ) {
+        syncNavHighlight(route.view);
         return;
       }
       navigate(route.view, { subtab: route.subtab, fromHash: true });
